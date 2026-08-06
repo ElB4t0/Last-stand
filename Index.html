@@ -1,0 +1,4516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<title>LAST STAND</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;background:#000;overflow:hidden;
+  touch-action:none;user-select:none;-webkit-user-select:none;font-family:monospace}
+body{display:flex;flex-direction:column;justify-content:center;align-items:center;
+  height:100dvh;height:100vh;padding:env(safe-area-inset-top) env(safe-area-inset-right)
+  env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#wrap{position:relative;display:flex;align-items:center;justify-content:center;max-width:100%;max-height:100%}
+canvas{display:block;image-rendering:pixelated;image-rendering:crisp-edges;
+  max-width:100%;max-height:100%;touch-action:none;background:#000}
+#hint{color:#444;font-size:11px;margin-top:4px;letter-spacing:.04em;text-align:center;
+  max-width:96vw;line-height:1.35;padding:0 8px}
+@media (pointer:coarse),(max-width:900px){
+  #hint{font-size:10px;color:#555}
+  #hint .desk{display:none}
+}
+@media (pointer:fine) and (min-width:901px){
+  #hint .mob{display:none}
+}
+#rotate{display:none;position:fixed;inset:0;background:#000;color:#fff;z-index:99;
+  flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;
+  font-size:16px;line-height:1.5}
+#rotate b{color:#ffcc66;font-size:22px;display:block;margin-bottom:12px}
+@media (pointer:coarse) and (orientation:portrait) and (max-width:500px){
+  #rotate{display:flex}
+}
+body.mode-mobile #hint{display:none}
+body.mode-mobile #wrap{margin:0}
+body.mode-mobile canvas{
+  /* fill the short axis as much as possible */
+  box-shadow:0 0 0 1px #111;
+}
+body.mode-pc #rotate{display:none !important}
+</style>
+</head>
+<body>
+<div id="rotate"><b>↻ ROTATE DEVICE</b>LAST STAND plays best in landscape.<br>Turn your phone sideways.</div>
+<div id="wrap"><canvas id="c" width="640" height="480"></canvas></div>
+<div id="hint">
+  <span class="desk">Arrows/WASD: move · Z/Enter/Space: confirm / jump · X: back · C: practice (title)</span>
+  <span class="mob">LEFT stick: move · A: confirm / jump · B: back · hold A in blue mode to jump</span>
+  <br>Blue: stay still · Orange: keep moving · Karma drains over time
+</div>
+<script>
+'use strict';
+const cv  = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const W = 640, H = 480;
+
+// Auto-detect suggestion (user still picks on title screen)
+const suggestMobile = (function(){
+  try{
+    return matchMedia('(pointer:coarse)').matches
+      || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent||'')
+      || (navigator.maxTouchPoints>1 && matchMedia('(max-width:1100px)').matches);
+  }catch(e){ return 'ontouchstart' in window; }
+})();
+
+// 'pc' | 'mobile' | null (choosing)
+let controlMode = null;
+try{
+  const saved = localStorage.getItem('lastStand_controlMode');
+  if(saved==='pc'||saved==='mobile') controlMode = saved;
+}catch(e){}
+if(controlMode){
+  document.body.classList.toggle('mode-mobile', controlMode==='mobile');
+  document.body.classList.toggle('mode-pc', controlMode==='pc');
+}
+
+function useMobileUI(){
+  if(controlMode==='mobile') return true;
+  if(controlMode==='pc') return false;
+  return !!suggestMobile; // while choosing, preview auto layout
+}
+
+function setControlMode(mode){
+  controlMode = mode;
+  try{ localStorage.setItem('lastStand_controlMode', mode); }catch(e){}
+  document.body.classList.toggle('mode-mobile', mode==='mobile');
+  document.body.classList.toggle('mode-pc', mode==='pc');
+  resize();
+}
+
+function resize(){
+  const mob = useMobileUI();
+  const vv = window.visualViewport;
+  const vw = vv ? vv.width  : innerWidth;
+  const vh = vv ? vv.height : innerHeight;
+  // Mobile: use almost the full viewport (letterbox only if aspect differs)
+  // PC: leave a little room for the hint line
+  const padX = mob ? 2 : 24;
+  const padY = mob ? 2 : 28;
+  const availW = Math.max(1, vw - padX);
+  const availH = Math.max(1, vh - padY);
+  let s = Math.min(availW/W, availH/H);
+  // On mobile landscape, prefer filling height a bit more aggressively
+  if(mob && vw > vh){
+    s = Math.min(availW/W, availH/H);
+  }
+  const cssW = Math.floor(W*s);
+  const cssH = Math.floor(H*s);
+  cv.style.width  = cssW+'px';
+  cv.style.height = cssH+'px';
+  // Center within the visual viewport (accounts for mobile browser chrome)
+  const wrap = document.getElementById('wrap');
+  if(wrap){
+    wrap.style.width = cssW+'px';
+    wrap.style.height = cssH+'px';
+  }
+}
+resize();
+addEventListener('resize', resize);
+addEventListener('orientationchange', ()=>setTimeout(resize, 160));
+if(window.visualViewport){
+  visualViewport.addEventListener('resize', resize);
+  visualViewport.addEventListener('scroll', resize);
+}
+
+/* ═══════════════════════════════════════════
+   AUDIO — procedural SFX + phase BGM (Suno tracks)
+   Put the MP3s next to this HTML file:
+     The Final Corridor.mp3      → phase 1
+     Judgment Phase Two.mp3      → phase 2
+     Fractured Ostinato.mp3      → phase 3
+     The Fourth Note.mp3         → phase 4
+     Glass String Shatter.mp3    → phase transition
+     game over.mp3               → game over
+═══════════════════════════════════════════ */
+const AUD=(function(){
+  let ctx=null,master=null,started=false;
+  let bgm=null, bgmKey=null, stingerEl=null;
+  const TRACKS={
+    phase1:'The Final Corridor.mp3',
+    phase2:'Judgment Phase Two.mp3',
+    phase3:'Fractured Ostinato.mp3',
+    phase4:'The Fourth Note.mp3',
+    stinger:'Glass String Shatter.mp3',
+    gameOver:'game over.mp3',
+  };
+  const VOL={ bgm:0.42, stinger:0.72, gameOver:0.5 };
+
+  function init(){
+    if(started)return;
+    try{
+      ctx=new (window.AudioContext||window.webkitAudioContext)();
+      master=ctx.createGain(); master.gain.value=0.5; master.connect(ctx.destination);
+      started=true;
+      if(ctx.state==='suspended') ctx.resume().catch(()=>{});
+    }catch(e){}
+  }
+
+  function beep(freq,dur,type,vol,glideTo){
+    if(!ctx)return;
+    try{
+      const detune=1+(Math.random()-0.5)*0.06;
+      const o=ctx.createOscillator(),g=ctx.createGain();
+      o.type=type||'square'; o.frequency.value=(freq||440)*detune;
+      if(glideTo)o.frequency.linearRampToValueAtTime(glideTo,ctx.currentTime+dur);
+      g.gain.value=vol!=null?vol:0.15;
+      g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+Math.max(dur,0.05));
+      o.connect(g); g.connect(master);
+      o.start(); o.stop(ctx.currentTime+Math.max(dur,0.05)+0.02);
+    }catch(e){}
+  }
+
+  function _src(name){
+    // Encode spaces; allow same-folder relative path
+    try{ return encodeURI(name); }catch(e){ return name; }
+  }
+
+  function stopMusic(fadeSec){
+    if(!bgm) return;
+    const el=bgm; bgm=null; bgmKey=null;
+    if(!fadeSec || fadeSec<=0){ el.pause(); el.src=''; return; }
+    const steps=12, step=fadeSec/steps;
+    let i=0, v0=el.volume;
+    const id=setInterval(()=>{
+      i++;
+      el.volume=Math.max(0, v0*(1-i/steps));
+      if(i>=steps){ clearInterval(id); el.pause(); el.src=''; }
+    }, step*1000);
+  }
+
+  function playMusic(key, opts){
+    opts=opts||{};
+    if(bgmKey===key && bgm && !bgm.paused) return;
+    init();
+    const file=TRACKS[key];
+    if(!file) return;
+    const was=bgm;
+    const el=new Audio(_src(file));
+    el.loop = opts.loop!==false;
+    el.volume = 0;
+    el.preload='auto';
+    const target=opts.volume!=null?opts.volume:VOL.bgm;
+    const playP=el.play();
+    if(playP&&playP.catch) playP.catch(()=>{});
+    // Crossfade in
+    const fade=opts.fade!=null?opts.fade:0.9;
+    const steps=14, stepMs=(fade*1000)/steps;
+    let i=0;
+    const id=setInterval(()=>{
+      i++;
+      el.volume=Math.min(target, target*(i/steps));
+      if(was) was.volume=Math.max(0, (was._targetVol!=null?was._targetVol:VOL.bgm)*(1-i/steps));
+      if(i>=steps){
+        clearInterval(id);
+        el.volume=target;
+        if(was){ was.pause(); was.src=''; }
+      }
+    }, stepMs);
+    el._targetVol=target;
+    bgm=el; bgmKey=key;
+  }
+
+  function playStinger(){
+    init();
+    try{
+      if(stingerEl){ stingerEl.pause(); stingerEl.src=''; }
+      stingerEl=new Audio(_src(TRACKS.stinger));
+      stingerEl.volume=VOL.stinger;
+      stingerEl.play().catch(()=>{});
+    }catch(e){}
+  }
+
+  function musicForPhase(phase){
+    if(phase>=4) return 'phase4';
+    if(phase===3) return 'phase3';
+    if(phase===2) return 'phase2';
+    return 'phase1';
+  }
+
+  /** Call on phase change: stinger + new loop */
+  function onPhase(phase){
+    playStinger();
+    // Start new bed slightly after the glass shatter peaks
+    setTimeout(()=>playMusic(musicForPhase(phase),{loop:true,fade:1.1}), 450);
+  }
+
+  function onBattleStart(){
+    playMusic('phase1',{loop:true,fade:1.4,volume:VOL.bgm});
+  }
+
+  function onGameOver(){
+    stopMusic(0.4);
+    setTimeout(()=>{
+      playMusic('gameOver',{loop:true,fade:0.8,volume:VOL.gameOver});
+    }, 350);
+  }
+
+  function onWin(){
+    stopMusic(1.6);
+  }
+
+  function onTitle(){
+    stopMusic(0.6);
+  }
+
+  return{
+    init,beep,
+    playMusic,stopMusic,playStinger,onPhase,onBattleStart,onGameOver,onWin,onTitle,
+    musicForPhase
+  };
+})();
+
+/* ═══════════════════════════════════════════
+   INPUT  — keyboard + multi-touch mobile HUD
+   Mobile: left stick = move · A = confirm/jump · B = back
+═══════════════════════════════════════════ */
+const K={}, JP=new Set();
+addEventListener('keydown',e=>{
+  AUD.init();
+  const map={w:'ArrowUp',a:'ArrowLeft',s:'ArrowDown',d:'ArrowRight'};
+  const k=map[e.key]??e.key;
+  if(!K[k])JP.add(k);
+  K[k]=true;
+  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' ','w','a','s','d'].includes(e.key))e.preventDefault();
+});
+addEventListener('keyup',e=>{
+  const map={w:'ArrowUp',a:'ArrowLeft',s:'ArrowDown',d:'ArrowRight'};
+  K[map[e.key]??e.key]=false;
+});
+
+const MOB = {
+  // Anchored to corners so they sit under the UI strip, not over the battle box
+  joyX: 78, joyY: H-70, joyR: 54,
+  aX: W-64, aY: H-70, aR: 38,
+  bX: W-138, bY: H-58, bR: 28,
+};
+let touchJoy=null;
+let touchBtnA=false;
+let touchBtnB=false;
+let touchIds={joy:null, a:null, b:null};
+
+function clientToCanvas(cx,cy){
+  const r=cv.getBoundingClientRect();
+  return {x:(cx-r.left)*(W/r.width), y:(cy-r.top)*(H/r.height)};
+}
+function inCircle(px,py,cx,cy,rad){
+  return Math.hypot(px-cx,py-cy)<=rad;
+}
+function hitMobileBtn(p){
+  if(inCircle(p.x,p.y,MOB.aX,MOB.aY,MOB.aR+10)) return 'a';
+  if(inCircle(p.x,p.y,MOB.bX,MOB.bY,MOB.bR+10)) return 'b';
+  if(p.x < W*0.48 || inCircle(p.x,p.y,MOB.joyX,MOB.joyY,MOB.joyR+28)) return 'joy';
+  if(p.x > W*0.55) return 'a';
+  return 'joy';
+}
+function onPointerDown(id, cx, cy){
+  AUD.init();
+  const p=clientToCanvas(cx,cy);
+
+  // Title: tap PC / Mobile cards
+  if(G && G.state==='title'){
+    if(p.y>262&&p.y<332){
+      if(p.x>110&&p.x<290){ G.modeSel=0; AUD.beep(400,0.04,'square',0.08); }
+      if(p.x>350&&p.x<530){ G.modeSel=1; AUD.beep(400,0.04,'square',0.08); }
+    }
+  }
+  // Menu: tap FIGHT/ACT/ITEM/MERCY rows
+  if(G && G.state==='playerTurn' && G.menu && G.menu.sub==='main'){
+    if(p.y>420&&p.y<468){
+      for(let i=0;i<4;i++){
+        const bx=40+i*140;
+        if(p.x>bx&&p.x<bx+140){
+          G.menu.sel=i;
+          JP.add('z'); K['z']=true; K[' ']=true;
+          touchIds.a=id; touchBtnA=true;
+          return;
+        }
+      }
+    }
+  }
+
+  const slot=hitMobileBtn(p);
+  if(slot==='a'){
+    touchIds.a=id; touchBtnA=true;
+    JP.add('z'); K['z']=true; K[' ']=true;
+  }else if(slot==='b'){
+    touchIds.b=id; touchBtnB=true;
+    JP.add('x'); K['x']=true;
+  }else{
+    touchIds.joy=id;
+    touchJoy={id, ax:cx, ay:cy, cx, cy};
+  }
+}
+function onPointerMove(id, cx, cy){
+  if(touchJoy && touchJoy.id===id){ touchJoy.cx=cx; touchJoy.cy=cy; }
+}
+function onPointerUp(id){
+  if(touchIds.a===id){ touchIds.a=null; touchBtnA=false; K['z']=false; K[' ']=false; }
+  if(touchIds.b===id){ touchIds.b=null; touchBtnB=false; K['x']=false; }
+  if(touchJoy && touchJoy.id===id){ touchJoy=null; touchIds.joy=null; }
+}
+
+cv.addEventListener('touchstart',e=>{
+  e.preventDefault();
+  for(const t of e.changedTouches) onPointerDown(t.identifier, t.clientX, t.clientY);
+},{passive:false});
+cv.addEventListener('touchmove',e=>{
+  e.preventDefault();
+  for(const t of e.changedTouches) onPointerMove(t.identifier, t.clientX, t.clientY);
+},{passive:false});
+cv.addEventListener('touchend',e=>{
+  e.preventDefault();
+  for(const t of e.changedTouches) onPointerUp(t.identifier);
+},{passive:false});
+cv.addEventListener('touchcancel',e=>{
+  for(const t of e.changedTouches) onPointerUp(t.identifier);
+},{passive:false});
+
+const OK  =()=>JP.has('z')||JP.has('Z')||JP.has('Enter')||JP.has(' ');
+const JUMP=()=>JP.has('z')||JP.has('Z')||JP.has(' ')||touchBtnA;
+const JHELD=()=>K['z']||K['Z']||K[' ']||touchBtnA;
+const BAK =()=>JP.has('x')||JP.has('X')||touchBtnB;
+
+function computeInput(){
+  let x=0,y=0;
+  if(K['ArrowLeft'])x-=1; if(K['ArrowRight'])x+=1;
+  if(K['ArrowUp'])y-=1;   if(K['ArrowDown'])y+=1;
+  if(touchJoy){
+    const r=cv.getBoundingClientRect();
+    const scale=W/Math.max(1,r.width);
+    const dx=(touchJoy.cx-touchJoy.ax)*scale, dy=(touchJoy.cy-touchJoy.ay)*scale;
+    const d=Math.hypot(dx,dy);
+    const maxR=MOB.joyR;
+    if(d>8){ const cl=Math.min(d,maxR)/maxR; x=(dx/d)*cl; y=(dy/d)*cl; }
+  }
+  x=Math.max(-1,Math.min(1,x)); y=Math.max(-1,Math.min(1,y));
+  const rot=G.boxRot||0;
+  if(rot===90){ const t=x; x=-y; y=t; }
+  else if(rot===180){ x=-x; y=-y; }
+  else if(rot===270){ const t=x; x=y; y=-t; }
+  return {x,y};
+}
+
+/* ═══════════════════════════════════════════
+   HELPERS
+═══════════════════════════════════════════ */
+const lerp =(a,b,t)=>a+(b-a)*t;
+const rnd  =(a,b)=>a+Math.random()*(b-a);
+const ri   =(a,b)=>(a+Math.random()*(b-a+1))|0;
+const clamp=(lo,hi,v)=>Math.max(lo,Math.min(hi,v));
+function distToSeg(px,py,x1,y1,x2,y2){
+  const dx=x2-x1,dy=y2-y1,len2=dx*dx+dy*dy;
+  let t=len2?((px-x1)*dx+(py-y1)*dy)/len2:0;
+  t=Math.max(0,Math.min(1,t));
+  return Math.hypot(px-(x1+t*dx),py-(y1+t*dy));
+}
+
+/* ═══════════════════════════════════════════
+   GAME STATE
+═══════════════════════════════════════════ */
+function mkState(){return{
+  state:'title', frame:0, afterDlg:null, freeze:0,
+  dlg:{lines:[],idx:0,ch:0,tick:0,done:false},
+  box:{x:182,y:198,w:276,h:176},
+  heart:{x:320,y:286,r:7.5,hp:92,maxHp:92,kr:0,iframes:0,mode:'red',
+         mvx:0,mvy:0,vy:0,grounded:true,coyote:0,jumpBuf:99,jumpHeld:false,
+         squashT:0,moving:false, moveStreak:0, stillStreak:0},
+  boss:{hp:1450,maxHp:1450,dHp:1450,phase:1,shake:0},
+  menu:{sel:0,sub:'main',aSel:0},
+  menuBone:{active:false},
+  menuCorrupt:{idx:-1}, // phase 3: corrupted UI button (-1 = none)
+  uiBroken:false, // phase 4: all menu buttons destroyed (LB style)
+  gasterWaves:0,  // survival waves before burnout turn
+  boxRot:0,       // 0/90/180/270 interface screw
+  actMem:{plead:0,stare:0,soft:false,boon:false},
+  mods:{telegraphBonus:0},
+  items:4,
+  meter:{x:0,dir:1,spd:2.9},
+  // finaleWrapper persists the phase-3/phase-4 generator ACROSS turns so the
+  // whole authored sequence is reachable instead of restarting at the top
+  // every turn (also reused across gasterWaves in phase 4).
+  atk:{timer:0,gens:[],label:'',turn:0,lastTag:null,lastCombo:null,isCombo:false,finaleWrapper:null,finaleSeg:0,finaleDone:false},
+  practice:false, practiceIdx:0, practiceSelIdx:0, practiceHits:0,
+  // Adaptive AI (Mahoraga-style): observes, adapts, escalates counters
+  ai:{
+    move:0, still:0,
+    top:0, bot:0, left:0, right:0,
+    hits:{move:0, still:0, blue:0, bone:0, blast:0},
+    dodges:{mover:0, camper:0, jumper:0, mixed:0}, // successful survivals per style
+    lastTags:[],
+    recentFns:[], // last attack fn names — forces variety so new patterns actually appear
+    style:'unknown', // 'mover' | 'camper' | 'jumper' | 'mixed' | 'unknown'
+    posHist:[],
+    // Mahoraga wheel — ticks when a habit is confirmed repeatedly
+    adapt:{
+      level:0,          // 0–5 total adaptation strength
+      focus:null,       // primary style being countered
+      against:{mover:0, camper:0, jumper:0, mixed:0, left:0, right:0},
+      wheel:0,          // visual angle of the wheel
+      flash:0,          // frames of adaptation flash
+      lastAnnounce:-99, // turn of last adaptation dialogue
+    },
+  },
+  bullets:[],blasters:[],particles:[],nums:[],previews:[],
+  flash:0,sx:0,sy:0,fadeIn:0,
+  // visual glitch system (Last Breath–style corruption)
+  glitch:{t:0, power:0, slices:[], rgb:0},
+};}
+let G=mkState();
+function TG(base){
+  // phase tightens telegraphs; Mahoraga adaptation tightens further
+  const phaseCut=G.boss.phase===1?1:G.boss.phase===2?4:G.boss.phase===3?7:9;
+  const adaptCut=Math.min(6, (G.ai.adapt&&G.ai.adapt.level)||0);
+  return Math.max(8, base+6-phaseCut-adaptCut+(G.mods.telegraphBonus||0));
+}
+
+function triggerGlitch(power=1, dur=12){
+  G.glitch.t = Math.max(G.glitch.t, dur);
+  G.glitch.power = Math.max(G.glitch.power, power);
+  G.glitch.rgb = Math.max(G.glitch.rgb, power*0.7);
+  // random horizontal slice offsets
+  G.glitch.slices = [];
+  const n = 3 + ((power*4)|0);
+  for(let i=0;i<n;i++){
+    G.glitch.slices.push({
+      y: ri(0, H-20),
+      h: ri(4, 28),
+      dx: rnd(-18,18)*power,
+    });
+  }
+}
+
+function ptcl(x,y,vx,vy,col,life=30,r=3){G.particles.push({x,y,vx,vy,col,life,ml:life,r});}
+function hitFX(x,y,col='#ff4444',big=false){
+  const n=big?18:10;
+  for(let i=0;i<n;i++){
+    const a=i/n*Math.PI*2;
+    ptcl(x,y,Math.cos(a)*rnd(1,big?5:4),Math.sin(a)*rnd(1,big?5:4),col,ri(20,big?50:40),big?ri(2,4):3);
+  }
+  if(big)showPreview({type:'shock',x,y,col},18);
+}
+function dmgNum(txt,x,y,col='#ff4444'){G.nums.push({txt,x,y:y-20,col,life:70,vy:-1.5});}
+function atkSpd(){
+  // phase speed + Mahoraga adaptation (learns → faster pressure)
+  const base=G.boss.phase===1?1.18:G.boss.phase===2?1.32:G.boss.phase===3?1.42:1.55;
+  const adapt=1+Math.min(0.18, ((G.ai.adapt&&G.ai.adapt.level)||0)*0.035);
+  return base*adapt;
+}
+function spawnBlt(x,y,vx,vy,type='orb',col='#fff',r=5,rule=null){
+  const s=atkSpd();
+  G.bullets.push({x,y,vx:vx*s,vy:vy*s,type,col,r,life:220,rule});
+}
+function spawnBlaster(x,y,angleRad,len,thick,col,charge=34,fire=20,sweepFrom=null){
+  const s=atkSpd();
+  // slightly shorter charge at higher phases (still readable)
+  const c=Math.max(10, Math.round(charge/Math.min(s,1.15)));
+  G.blasters.push({x,y,angle:angleRad,sweepFrom,len,thick,col,chargeT:c,fireT:fire,t:0,state:'charge'});
+}
+function showPreview(o,life){G.previews.push(Object.assign({life,ml:life},o));}
+
+function bump(x,y){
+  G.heart.squashT=8;
+  ptcl(x,y,rnd(-1,1),rnd(-1,1),'#999',14,2);
+  AUD.beep(210,0.03,'square',0.05);
+}
+
+/* ═══════════════════════════════════════════
+   DIALOGUES
+═══════════════════════════════════════════ */
+const DLG={
+  // Boss = judgment / karma / "I see the resets"
+  // Player subtext = determination that won't rest, dust on the route
+  INTRO:[
+    '* ...','* huh. a human.','* running this far...',
+    '* heh.','* i don\'t recognize that look.',
+    '* the dust on your hands?','* yeah. i see it.',
+    '* so.','* ready for a bad time?',
+    '* this is your LAST STAND.',
+  ],
+  PHASE2:[
+    '* gh—','* ...ok.','* you\'re not stopping.',
+    '* [Something in the void\n  starts counting...]',
+    '* karma\'s watching.','* and so am i.',
+    '* no more jokes.','* NO MORE HOLDING BACK.',
+  ],
+  PHASE3:[
+    '* ...!','* heheh...','* still standing.',
+    '* [The judgment hardens.\n  The shadows fray.]',
+    '* you reset. you return.','* you always choose this.',
+    '* then i choose this too—',
+    '* THIS IS MY LAST STAND.',
+  ],
+  WIN:[
+    '* ...','* ...','* you actually did it.',
+    '* determination, huh.','* ...','* fine.',
+    '* it\'s over.','* go.','* don\'t look back.',
+    '* ...and if you reset?',
+    '* i\'ll remember.',
+  ],
+  MFAIL:['* heh.','* not a chance.','* spare is for people\n  who still look human.'],
+  OVER:[
+    '* ...','* heh.','* told you.',
+    '* stay down.','* or reset.','* i\'ll still be here.',
+  ],
+};
+function actLines(idx){
+  if(idx===0){
+    const atk=G.boss.phase===1?'??':G.boss.phase===2?'?? (rising)':'?!?';
+    const def=G.boss.phase===1?'??':G.boss.phase===2?'?? (falling)':'--';
+    const note=G.boss.phase>=4
+      ? '* * something else is\n  wearing this fight.'
+      :G.boss.phase>=3
+      ? '* * it has nothing left\n  but judgment.'
+      :'* * it measures your sins\n  in silence.';
+    return ['* (you examine the entity)','* ATK: '+atk+'  DEF: '+def, note];
+  }
+  if(idx===1){
+    if(G.actMem.plead>=2)return [
+      '* (you plead again)',
+      '* * "karma doesn\'t\n  take requests."',
+    ];
+    return [
+      '* (you beg for mercy)',
+      '* ...','* ...',
+      '* * "not after all that dust."',
+    ];
+  }
+  if(G.actMem.stare>=2)return [
+    '* (you stare again)',
+    '* * it stares through you—\n  past this timeline.',
+  ];
+  return [
+    '* (you stare into\n  empty sockets)',
+    '* ...',
+    '* (something counts\n  every reset)',
+  ];
+}
+
+/* ═══════════════════════════════════════════
+   ATTACK GENERATORS — hand-choreographed, telegraphed
+═══════════════════════════════════════════ */
+
+/* "First Warning" — falling columns, gap drifts in a readable rhythm */
+function* gBoneRain(){
+  const box=G.box, ph=G.boss.phase;
+  const spd=ph===1?1.9:ph===2?2.6:3.3;
+  const gapW=box.w/5;
+  const path=[2,1,0,1,2,3,4,3,2,1];
+  for(let w=0;w<path.length;w++){
+    const gIdx=path[w];
+    showPreview({type:'vBeam',x:box.x+gIdx*gapW+4,w:gapW-8},TG(20));
+    yield TG(16);
+    for(let i=0;i<5;i++){
+      if(i===gIdx)continue;
+      spawnBlt(box.x+(i+0.5)*gapW,box.y-15,0,spd,'boneV','#fff',17);
+    }
+    // side sweeps so standing still in the gap at the bottom isn't free forever
+    if(w%2===1){
+      const y=box.y+box.h*(0.55+0.2*((w%4)/4));
+      spawnBlt(box.x-16, y, spd*0.95, 0, 'boneH','#fff',14);
+      spawnBlt(box.x+box.w+16, y, -spd*0.95, 0, 'boneH','#fff',14);
+    }
+    if(w>=6){
+      yield 12;
+      for(let i=0;i<5;i++){
+        if(i===gIdx)continue;
+        spawnBlt(box.x+(i+0.5)*gapW,box.y-15,0,spd*0.95,'boneV','#fff',15);
+      }
+    }
+    AUD.beep(200,0.04,'square',0.06);
+    yield 28;
+  }
+  yield 12;
+}
+
+function* gBoneWalls(){
+  const box=G.box, ph=G.boss.phase;
+  const spd=ph===1?2.1:ph===2?3.0:3.9;
+  const rowH=(box.h-20)/5;
+  // safe row oscillates — but every 2nd wave adds vertical pressure so floor-camping dies
+  const path=[2,1,0,1,2,3,4,3,2,0];
+  for(let w=0;w<path.length;w++){
+    const safe=path[w], left=w%2===0, sy=box.y+10+safe*rowH;
+    showPreview({type:'hBeam',y:sy+2,h:rowH-4},TG(20));
+    yield TG(16);
+    for(let i=0;i<5;i++){
+      if(i===safe)continue;
+      const by=box.y+10+i*rowH;
+      spawnBlt(left?box.x-20:box.x+box.w+20, by+rowH/2, left?spd:-spd, 0,'boneH','#fff',20);
+    }
+    // vertical bones: deny "always sit on row 4"
+    if(w%2===1){
+      const gap=Math.min(4, safe);
+      for(let c=0;c<5;c++){
+        if(c===gap)continue;
+        spawnBlt(box.x+(c+0.5)*(box.w/5), box.y-12, 0, spd*0.85, 'boneV','#fff',14);
+      }
+    }
+    if(w%3===2){
+      yield 14;
+      for(let i=0;i<5;i++){
+        if(i===safe)continue;
+        const by=box.y+10+i*rowH;
+        spawnBlt(!left?box.x-20:box.x+box.w+20, by+rowH/2, !left?spd*0.9:-spd*0.9, 0,'boneH','#fff',18);
+      }
+    }
+    AUD.beep(180,0.04,'square',0.06);
+    yield 26;
+  }
+  yield 12;
+}
+
+function* gBlasterRows(){
+  const box=G.box;
+  let safe=1;
+  for(let wave=0;wave<5;wave++){
+    const vertical=wave%2===1;
+    // primary axis
+    for(let i=0;i<4;i++){
+      if(i===safe)continue;
+      if(!vertical){
+        const y=box.y+14+i*((box.h-28)/3);
+        spawnBlaster(box.x-18,y,0,box.w+36,15,'#66ccff',TG(32),18);
+      }else{
+        const x=box.x+14+i*((box.w-28)/3);
+        spawnBlaster(x,box.y-18,Math.PI/2,box.h+36,15,'#66ccff',TG(32),18);
+      }
+    }
+    // secondary axis: one perpendicular beam through a non-safe lane so bottom-camping fails
+    if(!vertical){
+      // vertical piercer away from center-bottom comfort zone
+      const px=box.x+20+((safe+1)%4)*((box.w-40)/3);
+      spawnBlaster(px, box.y-18, Math.PI/2, box.h+36, 11, '#88ddff', TG(32), 14);
+    }else{
+      const py=box.y+20+((safe+2)%4)*((box.h-40)/3);
+      spawnBlaster(box.x-18, py, 0, box.w+36, 11, '#88ddff', TG(32), 14);
+    }
+    // edge bones deny hugging the floor/ceiling during charge
+    spawnBlt(box.x+box.w*0.25, box.y+box.h+10, 0, -2.4, 'boneV','#ffffff',12);
+    spawnBlt(box.x+box.w*0.75, box.y+box.h+10, 0, -2.4, 'boneV','#ffffff',12);
+    spawnBlt(box.x+box.w*0.5, box.y-10, 0, 2.4, 'boneV','#ffffff',12);
+    AUD.beep(520,0.05,'sine',0.08);
+    safe=(safe+1)%4;
+    yield 70;
+  }
+  yield 12;
+}
+
+function* gColorIntro(){
+  const box=G.box;
+  // teach: all blue (stand still) → all orange (move) → alternate at fixed lanes
+  const lanes=[0.25,0.5,0.75];
+  for(let w=0;w<3;w++){
+    const y=box.y+18+(box.h-36)*lanes[w];
+    AUD.beep(300,0.05,'triangle',0.09);
+    spawnBlt(box.x-15, y, 2.0, 0,'orb','#3aa8ff',7,'blue');
+    yield 36;
+  }
+  yield 12;
+  for(let w=0;w<3;w++){
+    const y=box.y+18+(box.h-36)*lanes[w];
+    AUD.beep(460,0.05,'triangle',0.09);
+    spawnBlt(box.x+box.w+15, y, -2.0, 0,'orb','#ff9922',7,'orange');
+    yield 36;
+  }
+  yield 12;
+  for(let w=0;w<4;w++){
+    const y=box.y+18+(box.h-36)*lanes[w%3];
+    const blue=w%2===0;
+    AUD.beep(blue?300:460,0.05,'triangle',0.09);
+    spawnBlt(blue?box.x-15:box.x+box.w+15, y, blue?2.1:-2.1, 0,'orb', blue?'#3aa8ff':'#ff9922',7, blue?'blue':'orange');
+    yield 32;
+  }
+}
+/* "Push and Pull, Together" — structured escalation, still spatially clear */
+function* gColorStorm(){
+  const box=G.box;
+  // phase A: blue trains from left (stand still)
+  for(let r=0;r<4;r++){
+    const y=box.y+24+r*((box.h-48)/3);
+    spawnBlt(box.x-15, y, 2.2, 0,'orb','#3aa8ff',7,'blue');
+    AUD.beep(300,0.04,'triangle',0.08);
+    yield 18;
+  }
+  yield 20;
+  // phase B: orange trains from right (keep moving)
+  for(let r=0;r<4;r++){
+    const y=box.y+24+r*((box.h-48)/3);
+    spawnBlt(box.x+box.w+15, y, -2.2, 0,'orb','#ff9922',7,'orange');
+    AUD.beep(460,0.04,'triangle',0.08);
+    yield 18;
+  }
+  yield 16;
+  // phase C: simultaneous — blue top half, orange bottom half
+  for(let r=0;r<5;r++){
+    spawnBlt(box.x-15, box.y+20+r*12, 2.4, 0,'orb','#3aa8ff',6,'blue');
+    spawnBlt(box.x+box.w+15, box.y+box.h-20-r*12, -2.4, 0,'orb','#ff9922',6,'orange');
+    AUD.beep(380,0.04,'triangle',0.08);
+    yield 26;
+  }
+}
+/* "Spinning Verdict" — crescendo spiral with a calm eye that dissolves */
+function* gSpiral(){
+  const cx=G.box.x+G.box.w/2, cy=G.box.y+G.box.h/2;
+  showPreview({type:'eye',x:cx,y:cy,r:34},100);
+  let a=0;
+  for(let i=0;i<42;i++){
+    const r=1.4+(i/42)*1.3;
+    spawnBlt(cx,cy,Math.cos(a)*r,Math.sin(a)*r,'orb','#ff44ff',5);
+    spawnBlt(cx,cy,Math.cos(a+Math.PI)*r,Math.sin(a+Math.PI)*r,'orb','#44ffff',5);
+    a+=0.28+(i/42)*0.12;
+    yield Math.max(5,9-Math.floor(i/14));
+  }
+}
+/* "It's Taking Aim" — real telegraph: a targeting line before it fires */
+function* gAimed(){
+  const box=G.box;
+  for(let v=0;v<6;v++){
+    const ox=box.x+box.w/2, oy=box.y-15, tx=G.heart.x, ty=G.heart.y;
+    showPreview({type:'aimLine',x1:ox,y1:oy,x2:tx,y2:ty,col:'#ff6600'},TG(22));
+    AUD.beep(700,0.05,'square',0.07);
+    yield TG(22);
+    for(let i=0;i<3;i++){
+      const jtx=tx+rnd(-26,26), jty=ty+rnd(-26,26);
+      const d=Math.hypot(jtx-ox,jty-oy)||1;
+      spawnBlt(ox,oy,(jtx-ox)/d*2.8,(jty-oy)/d*2.8,'orb','#ff6600',5);
+    }
+    yield 24;
+  }
+}
+/* "Crossed Fate" — diagonal beams that sweep into lock before firing */
+function* gBlasterX(){
+  const box=G.box, diag=Math.hypot(box.w,box.h);
+  const a1=Math.atan2(box.h,box.w), a2=Math.atan2(box.h,-box.w);
+  for(let wave=0;wave<4;wave++){
+    AUD.beep(260,0.08,'sawtooth',0.1,420);
+    // main X
+    spawnBlaster(box.x,box.y,a1,diag,15,'#ff44ff',TG(32),20,a1-0.55);
+    spawnBlaster(box.x+box.w,box.y,a2,diag,15,'#ff44ff',TG(32),20,a2+0.55);
+    // reverse X from bottom corners so floor corners are not free
+    if(wave>=1){
+      spawnBlaster(box.x,box.y+box.h,-a1,diag,13,'#ff66cc',TG(28),16,-a1+0.4);
+      spawnBlaster(box.x+box.w,box.y+box.h,-a2,diag,13,'#ff66cc',TG(28),16,-a2-0.4);
+    }
+    // mid horizontal lance denies bottom camping between diagonals
+    const midY = box.y + box.h*(wave%2===0 ? 0.72 : 0.28);
+    spawnBlaster(box.x-16, midY, 0, box.w+32, 12, '#ee88ff', TG(28), 14);
+    yield 62;
+  }
+  yield 14;
+}
+
+function* gCrossfire(){
+  const box=G.box, cx=box.x+box.w/2;
+  for(let w=0;w<5;w++){
+    const hy=G.heart.y, hx=G.heart.x;
+    showPreview({type:'hBeam',y:hy-6,h:12},TG(14));
+    showPreview({type:'vBeam',x:hx-6,w:12},TG(14));
+    yield TG(12);
+    spawnBlt(box.x-5, hy, 3.0,0,'orb','#ff2222',5);
+    spawnBlt(box.x+box.w+5, hy,-3.0,0,'orb','#ff2222',5);
+    spawnBlt(hx,box.y-5,0,3.0,'orb','#ff2222',5);
+    spawnBlt(hx,box.y+box.h+5,0,-3.0,'orb','#ff2222',5);
+    AUD.beep(400,0.04,'square',0.06);
+    yield 26;
+  }
+  yield 20;
+  // diagonals from corners — dodge toward center between pairs
+  for(let w=0;w<4;w++){
+    [[1,1],[1,-1],[-1,1],[-1,-1]].forEach(([sx,sy])=>
+      spawnBlt(sx>0?box.x-5:box.x+box.w+5, sy>0?box.y-5:box.y+box.h+5, sx*2.5, sy*2.5,'orb','#ff8800',5));
+    AUD.beep(360,0.04,'square',0.06);
+    yield 34;
+  }
+}
+/* "First Step" — gravity, steady then faster, always from same side so rhythm is learnable */
+function* gBlueHop(){
+  const h=G.heart, box=G.box;
+  h.mode='blue'; h.vy=0; h.grounded=false; h.coyote=0; h.jumpBuf=99; h.mvx=0;
+  const floorY=box.y+box.h-h.r-4; h.y=box.y+20;
+  showPreview({type:'hBeam',y:floorY-2,h:6,glow:true},360);
+  // slow teaching hops
+  for(let i=0;i<3;i++){
+    AUD.beep(380,0.05,'triangle',0.08);
+    spawnBlt(box.x+box.w+20,floorY,-1.7,0,'boneH','#ffffff',16);
+    yield 72;
+  }
+  // faster but still even spacing
+  for(let i=0;i<4;i++){
+    AUD.beep(400,0.05,'triangle',0.08);
+    spawnBlt(box.x+box.w+20,floorY,-2.0,0,'boneH','#ffffff',15);
+    yield 54;
+  }
+  yield 40;
+  h.mode='red';
+}
+function* gBlueGauntlet(){
+  const h=G.heart, box=G.box;
+  h.mode='blue'; h.vy=0; h.grounded=false; h.coyote=0; h.jumpBuf=99; h.mvx=0;
+  const floorY=box.y+box.h-h.r-4; h.y=box.y+20;
+  showPreview({type:'hBeam',y:floorY-2,h:6,glow:true},400);
+  for(let i=0;i<7;i++){
+    AUD.beep(380,0.05,'triangle',0.08);
+    // alternate sides so player must face both directions
+    const fromRight=i%2===0;
+    spawnBlt(fromRight?box.x+box.w+20:box.x-20, floorY, fromRight?-2.1:2.1, 0,'boneH','#ffffff',15);
+    if(i===2||i===5){
+      AUD.beep(150,0.1,'sawtooth',0.1);
+      const ty=box.y+box.h*(i===2?0.28:0.55);
+      spawnBlaster(box.x-18, ty, 0, box.w+36, 13, '#ff66aa', TG(40), 18);
+    }
+    yield 52;
+  }
+  yield 40;
+  h.mode='red';
+}
+
+/* "Lock On" — blasters aim where the player IS at telegraph time (dodge the lock) */
+function* gHomingBlasters(){
+  const box=G.box;
+  for(let wave=0;wave<5;wave++){
+    // snapshot player position at the moment of lock
+    const tx=G.heart.x, ty=G.heart.y;
+    const origins=[
+      {x:box.x-20, y:ty},
+      {x:box.x+box.w+20, y:ty},
+      {x:tx, y:box.y-20},
+      {x:box.x-20, y:box.y+box.h*0.3},
+      {x:box.x+box.w+20, y:box.y+box.h*0.7},
+    ];
+    const o=origins[wave%origins.length];
+    const ang=Math.atan2(ty-o.y, tx-o.x);
+    const len=Math.hypot(tx-o.x, ty-o.y)+40;
+    // long telegraph so player can react and move off the lock
+    showPreview({type:'aimLine',x1:o.x,y1:o.y,x2:tx,y2:ty,col:'#ff66aa'},TG(40));
+    AUD.beep(620,0.06,'sine',0.1);
+    yield TG(36);
+    // extra charge time after the line — more time to dodge
+    spawnBlaster(o.x, o.y, ang, Math.max(len, box.w+40), 14, '#ff66aa', 18, 18);
+    if(wave>=2){
+      const tx2=G.heart.x, ty2=G.heart.y;
+      const o2={x: o.x<box.x+box.w/2 ? box.x+box.w+20 : box.x-20, y:ty2};
+      const ang2=Math.atan2(ty2-o2.y, tx2-o2.x);
+      showPreview({type:'aimLine',x1:o2.x,y1:o2.y,x2:tx2,y2:ty2,col:'#ffaa44'},TG(32));
+      yield TG(28);
+      spawnBlaster(o2.x, o2.y, ang2, Math.max(Math.hypot(tx2-o2.x,ty2-o2.y)+40, box.w+40), 13, '#ffaa44', 16, 16);
+    }
+    yield 44;
+  }
+  yield 24;
+}
+
+/* "Blue Stairs" — gravity + staggered bone platforms to hop across */
+function* gBlueStairs(){
+  const h=G.heart, box=G.box;
+  h.mode='blue'; h.vy=0; h.grounded=false; h.coyote=0; h.jumpBuf=99; h.mvx=0;
+  const floorY=box.y+box.h-h.r-4; h.y=box.y+30;
+  showPreview({type:'hBeam',y:floorY-2,h:6,glow:true},340);
+  for(let i=0;i<6;i++){
+    const fromLeft=i%2===0;
+    const midY=floorY - (i%3===1 ? 36 : 18);
+    AUD.beep(360,0.05,'triangle',0.08);
+    spawnBlt(fromLeft?box.x-20:box.x+box.w+20, midY, fromLeft?1.9:-1.9, 0,'boneH','#ffffff',14);
+    if(i%2===0){
+      spawnBlt(fromLeft?box.x-20:box.x+box.w+20, floorY, fromLeft?1.7:-1.7, 0,'boneH','#ffffff',16);
+    }
+    yield 60;
+  }
+  yield 40;
+  h.mode='red';
+}
+
+/* "Blue Drop" — gravity + bones falling from above while you jump */
+function* gBlueDrop(){
+  const h=G.heart, box=G.box;
+  h.mode='blue'; h.vy=0; h.grounded=false; h.coyote=0; h.jumpBuf=99; h.mvx=0;
+  const floorY=box.y+box.h-h.r-4; h.y=box.y+24;
+  showPreview({type:'hBeam',y:floorY-2,h:6,glow:true},360);
+  for(let i=0;i<7;i++){
+    AUD.beep(400,0.04,'square',0.07);
+    const gap= (i%5);
+    const gapW=box.w/5;
+    for(let c=0;c<5;c++){
+      if(c===gap)continue;
+      spawnBlt(box.x+(c+0.5)*gapW, box.y-12, 0, 2.0, 'boneV','#ffffff',14);
+    }
+    if(i%2===1){
+      const left=i%4===1;
+      spawnBlt(left?box.x-18:box.x+box.w+18, floorY, left?2.0:-2.0, 0,'boneH','#ffffff',14);
+    }
+    yield 52;
+  }
+  yield 40;
+  h.mode='red';
+}
+
+/* "Blue Lock" — gravity + a homing blaster while jumping bones */
+function* gBlueLock(){
+  const h=G.heart, box=G.box;
+  h.mode='blue'; h.vy=0; h.grounded=false; h.coyote=0; h.jumpBuf=99; h.mvx=0;
+  const floorY=box.y+box.h-h.r-4; h.y=box.y+24;
+  showPreview({type:'hBeam',y:floorY-2,h:6,glow:true},340);
+  for(let i=0;i<5;i++){
+    AUD.beep(380,0.05,'triangle',0.08);
+    spawnBlt(box.x+box.w+20, floorY, -1.9, 0,'boneH','#ffffff',15);
+    if(i===1||i===3){
+      const tx=G.heart.x, ty=G.heart.y;
+      const ox=box.x-20, oy=Math.min(ty, floorY-20);
+      const ang=Math.atan2(ty-oy, tx-ox);
+      showPreview({type:'aimLine',x1:ox,y1:oy,x2:tx,y2:ty,col:'#ff66aa'},TG(36));
+      AUD.beep(600,0.05,'sine',0.09);
+      spawnBlaster(ox, oy, ang, Math.hypot(tx-ox,ty-oy)+50, 13, '#ff66aa', TG(30), 18);
+    }
+    yield 62;
+  }
+  yield 40;
+  h.mode='red';
+}
+
+/* "Ring Close" — ring of orbs shrinks toward center */
+function* gRingClose(){
+  const box=G.box, cx=box.x+box.w/2, cy=box.y+box.h/2;
+  for(let wave=0;wave<4;wave++){
+    const n=10+wave*2;
+    const startR=90-wave*8;
+    showPreview({type:'eye',x:cx,y:cy,r:startR},TG(24));
+    AUD.beep(300+wave*40,0.06,'sine',0.1);
+    yield TG(20);
+    for(let i=0;i<n;i++){
+      const a=(i/n)*Math.PI*2 + wave*0.2;
+      const spd=1.6+wave*0.25;
+      spawnBlt(cx+Math.cos(a)*startR, cy+Math.sin(a)*startR,
+        -Math.cos(a)*spd, -Math.sin(a)*spd, 'orb', wave%2?'#ff44ff':'#44ffff', 5);
+    }
+    yield 48;
+  }
+  yield 20;
+}
+
+/* "Bone Cage" — bones from all four sides, safe center then pressure */
+function* gBoneCage(){
+  const box=G.box, cx=box.x+box.w/2, cy=box.y+box.h/2;
+  for(let w=0;w<5;w++){
+    const margin=30+w*6;
+    showPreview({type:'hBeam',y:cy-8,h:16},TG(18));
+    showPreview({type:'vBeam',x:cx-8,w:16},TG(18));
+    yield TG(16);
+    // top & bottom
+    for(let i=0;i<6;i++){
+      const x=box.x+20+i*((box.w-40)/5);
+      if(Math.abs(x-cx)<margin*0.35)continue;
+      spawnBlt(x, box.y-12, 0, 2.2+w*0.15, 'boneV','#fff',14);
+      spawnBlt(x, box.y+box.h+12, 0, -(2.2+w*0.15), 'boneV','#fff',14);
+    }
+    // left & right
+    for(let i=0;i<5;i++){
+      const y=box.y+20+i*((box.h-40)/4);
+      if(Math.abs(y-cy)<margin*0.3)continue;
+      spawnBlt(box.x-14, y, 2.0+w*0.12, 0, 'boneH','#fff',14);
+      spawnBlt(box.x+box.w+14, y, -(2.0+w*0.12), 0, 'boneH','#fff',14);
+    }
+    AUD.beep(220,0.05,'square',0.08);
+    yield 40;
+  }
+  yield 18;
+}
+
+/* "Sweep Lance" — blaster sweeps across the box */
+function* gSweepLance(){
+  const box=G.box;
+  for(let wave=0;wave<5;wave++){
+    const fromTop=wave%2===0;
+    const x=box.x + (wave%2===0 ? 18 : box.w-18);
+    const y=fromTop ? box.y-16 : box.y+box.h+16;
+    const startAng=fromTop ? Math.PI*0.12 : -Math.PI*0.12;
+    const endAng=fromTop ? Math.PI*0.88 : -Math.PI*0.88;
+    showPreview({type:'aimLine',x1:x,y1:y,x2:box.x+box.w/2,y2:box.y+box.h/2,col:'#66ffcc'},TG(26));
+    AUD.beep(480,0.08,'sawtooth',0.1,320);
+    yield TG(22);
+    spawnBlaster(x, y, endAng, box.h+70, 14, '#66ffcc', 12, 24, startAng);
+    // opposing sweep so one side of the box is never free
+    const x2=box.x + (wave%2===0 ? box.w-18 : 18);
+    yield 14;
+    spawnBlaster(x2, y, startAng, box.h+70, 13, '#66ffcc', 10, 22, endAng);
+    // horizontal floor/ceiling scrape
+    const scrapeY = fromTop ? box.y+box.h-16 : box.y+16;
+    spawnBlaster(box.x-14, scrapeY, 0, box.w+28, 11, '#88ffdd', 10, 16);
+    yield 48;
+  }
+  yield 16;
+}
+
+function* gMirrorShot(){
+  const box=G.box, cx=box.x+box.w/2, cy=box.y+box.h/2;
+  for(let w=0;w<8;w++){
+    const hx=G.heart.x, hy=G.heart.y;
+    // mirror across center
+    const mx=cx-(hx-cx), my=cy-(hy-cy);
+    const dx=hx-mx, dy=hy-my;
+    const d=Math.hypot(dx,dy)||1;
+    showPreview({type:'aimLine',x1:mx,y1:my,x2:hx,y2:hy,col:'#ffaacc'},TG(16));
+    AUD.beep(550,0.04,'triangle',0.08);
+    yield TG(14);
+    spawnBlt(mx, my, (dx/d)*2.6, (dy/d)*2.6, 'orb', '#ffaacc', 6);
+    // extra orb from a side
+    if(w%2===0){
+      const side=w%4===0?box.x-12:box.x+box.w+12;
+      spawnBlt(side, hy, side<cx?2.4:-2.4, 0, 'orb', '#ff6688', 5);
+    }
+    yield 22;
+  }
+  yield 20;
+}
+
+/* "Blue Bounce" — gravity with alternating high/low bones, rhythmic */
+function* gBlueBounce(){
+  const h=G.heart, box=G.box;
+  h.mode='blue'; h.vy=0; h.grounded=false; h.coyote=0; h.jumpBuf=99; h.mvx=0;
+  const floorY=box.y+box.h-h.r-4; h.y=box.y+28;
+  showPreview({type:'hBeam',y:floorY-2,h:6,glow:true},360);
+  for(let i=0;i<8;i++){
+    const fromLeft=i%2===0;
+    const high=i%3!==2;
+    AUD.beep(high?420:320,0.05,'triangle',0.08);
+    if(high){
+      // low bone — must jump
+      spawnBlt(fromLeft?box.x-18:box.x+box.w+18, floorY, fromLeft?1.8:-1.8, 0,'boneH','#fff',15);
+    }else{
+      // mid bone — duck by not jumping / short hop
+      spawnBlt(fromLeft?box.x-18:box.x+box.w+18, floorY-40, fromLeft?1.8:-1.8, 0,'boneH','#fff',13);
+    }
+    yield 54;
+  }
+  yield 40;
+  h.mode='red';
+}
+
+/* "Pinch" — side walls slowly close the safe corridor */
+function* gPinch(){
+  const box=G.box;
+  for(let w=0;w<6;w++){
+    const gap=0.45-w*0.04;
+    const mid=0.5 + (w%2===0?-0.08:0.08);
+    const y1=box.y+10, y2=box.y+box.h-10;
+    const safeTop=box.y+box.h*(mid-gap/2);
+    const safeBot=box.y+box.h*(mid+gap/2);
+    showPreview({type:'hBeam',y:safeTop,h:safeBot-safeTop},TG(20));
+    yield TG(16);
+    const left=w%2===0;
+    for(let i=0;i<8;i++){
+      const y=box.y+12+i*((box.h-24)/7);
+      if(y>safeTop-4&&y<safeBot+4)continue;
+      spawnBlt(left?box.x-16:box.x+box.w+16, y, left?2.3:-2.3, 0,'boneH','#fff',12);
+    }
+    AUD.beep(200+w*20,0.04,'square',0.07);
+    yield 34;
+  }
+  yield 18;
+}
+
+/* ─── LAST BREATH–inspired patterns ─── */
+
+/* Bone Slider — vertical bones sliding the sides */
+function* gBoneSlider(){
+  const box=G.box;
+  for(let wave=0;wave<5;wave++){
+    const dir=wave%2===0?1:-1;
+    for(let i=0;i<4;i++){
+      const y0=dir>0 ? box.y-10-i*28 : box.y+box.h+10+i*28;
+      spawnBlt(box.x+18, y0, 0, dir*2.4, 'boneV','#fff',16);
+      spawnBlt(box.x+box.w-18, y0, 0, dir*2.4, 'boneV','#fff',16);
+    }
+    showPreview({type:'vBeam',x:box.x+box.w/2-20,w:40},TG(16));
+    AUD.beep(240,0.05,'square',0.08);
+    yield 38;
+    if(wave%2===1){
+      const sy=box.y+box.h*(0.3+0.4*((wave*17)%10)/10);
+      spawnBlt(box.x-16, sy, 2.6, 0,'boneH','#fff',14);
+      spawnBlt(box.x+box.w+16, sy, -2.6, 0,'boneH','#fff',14);
+    }
+    yield 22;
+  }
+  yield 18;
+}
+
+/* Bone Zone — floor spikes in telegraphed strips */
+function* gBoneZone(){
+  const box=G.box;
+  for(let w=0;w<6;w++){
+    const strips=3, sw=box.w/strips, safe=w%3;
+    for(let s=0;s<strips;s++){
+      if(s===safe)continue;
+      showPreview({type:'vBeam',x:box.x+s*sw+4,w:sw-8},TG(22));
+    }
+    AUD.beep(180,0.06,'sawtooth',0.1);
+    yield TG(20);
+    for(let s=0;s<strips;s++){
+      if(s===safe)continue;
+      for(let i=0;i<4;i++){
+        const x=box.x+s*sw+(i+0.5)*(sw/4);
+        spawnBlt(x, box.y+box.h+8, 0, -2.8, 'boneV','#fff',14);
+      }
+    }
+    yield 36;
+  }
+  yield 16;
+}
+
+/* Color Bone Rush — mixed blue/orange bones (LB signature) */
+function* gColorBoneRush(){
+  const box=G.box;
+  let prevBlue=null;
+  for(let w=0;w<8;w++){
+    const fromLeft=w%2===0;
+    const isBlue=w%3!==1;
+    if(prevBlue!==null&&prevBlue!==isBlue){
+      AUD.beep(isBlue?240:520,0.07,'square',0.1);
+      yield 6;
+    }
+    prevBlue=isBlue;
+    const col=isBlue?'#3aa8ff':'#ff9922', rule=isBlue?'blue':'orange';
+    const y=box.y+20+(w%4)*((box.h-40)/3);
+    AUD.beep(isBlue?300:460,0.05,'triangle',0.09);
+    spawnBlt(fromLeft?box.x-16:box.x+box.w+16, y, fromLeft?2.2:-2.2, 0,'boneH',col,15,rule);
+    if(w%2===0){
+      spawnBlt(fromLeft?box.x-16:box.x+box.w+16, y+22, fromLeft?1.9:-1.9, 0,'boneH','#fff',12);
+    }
+    yield 30;
+  }
+  yield 18;
+}
+
+/* Circle Blasters — ring firing inward */
+function* gCircleBlasters(){
+  const box=G.box, cx=box.x+box.w/2, cy=box.y+box.h/2;
+  for(let wave=0;wave<4;wave++){
+    const n=7+wave, rad=90+wave*4;
+    AUD.beep(200,0.1,'sawtooth',0.12,400);
+    // aim slightly toward player, not pure center — denies orbiting the rim
+    const tx=cx+(G.heart.x-cx)*0.35;
+    const ty=cy+(G.heart.y-cy)*0.35;
+    for(let i=0;i<n;i++){
+      const a=(i/n)*Math.PI*2 + wave*0.35;
+      const bx=cx+Math.cos(a)*rad, by=cy+Math.sin(a)*rad;
+      const ang=Math.atan2(ty-by, tx-bx);
+      showPreview({type:'aimLine',x1:bx,y1:by,x2:tx,y2:ty,col:'#ffaa66'},TG(22));
+      spawnBlaster(bx,by,ang,rad+40,12,'#ffaa66',TG(22),14);
+    }
+    // floor + ceiling bone ticks during fire
+    spawnBlt(box.x+box.w*0.3, box.y+box.h+10, 0, -2.6, 'boneV','#fff',13);
+    spawnBlt(box.x+box.w*0.7, box.y+box.h+10, 0, -2.6, 'boneV','#fff',13);
+    spawnBlt(box.x+box.w*0.5, box.y-10, 0, 2.6, 'boneV','#fff',13);
+    yield 58;
+  }
+  yield 14;
+}
+
+function* gSlamBones(){
+  const h=G.heart, box=G.box;
+  h.mode='blue'; h.vy=2; h.grounded=false; h.coyote=0; h.jumpBuf=99; h.mvx=0;
+  const floorY=box.y+box.h-h.r-4;
+  h.y=box.y+16;
+  showPreview({type:'hBeam',y:floorY-2,h:6,glow:true},80);
+  AUD.beep(120,0.25,'sine',0.15,60);
+  yield 30;
+  for(let i=0;i<3;i++){
+    spawnBlt(box.x-16, floorY, 2.4, 0,'boneH','#fff',16);
+    spawnBlt(box.x+box.w+16, floorY, -2.4, 0,'boneH','#fff',16);
+    AUD.beep(280,0.04,'square',0.08);
+    yield 28;
+  }
+  for(let i=0;i<4;i++){
+    const gap=i%3, gapW=box.w/4;
+    for(let c=0;c<4;c++){
+      if(c===gap)continue;
+      spawnBlt(box.x+(c+0.5)*gapW, box.y+box.h+6, 0, -2.2, 'boneV','#fff',13);
+    }
+    yield 40;
+  }
+  yield 30;
+  h.mode='red';
+}
+
+/* Desperate Array — walls + lock (late-phase pressure) */
+function* gDesperateArray(){
+  const box=G.box;
+  for(let w=0;w<4;w++){
+    const left=w%2===0;
+    const safe=1+(w%3);
+    const rowH=(box.h-20)/5;
+    showPreview({type:'hBeam',y:box.y+10+safe*rowH+2,h:rowH-4},TG(16));
+    yield TG(12);
+    for(let i=0;i<5;i++){
+      if(i===safe)continue;
+      spawnBlt(left?box.x-18:box.x+box.w+18, box.y+10+i*rowH+rowH/2, left?3.2:-3.2, 0,'boneH','#fff',14);
+    }
+    if(w>=1){
+      const tx=G.heart.x, ty=G.heart.y;
+      const ox=left?box.x+box.w+20:box.x-20;
+      const a2=Math.atan2(ty-(box.y+box.h/2), tx-ox);
+      showPreview({type:'aimLine',x1:ox,y1:box.y+box.h/2,x2:tx,y2:ty,col:'#ff66aa'},TG(14));
+      spawnBlaster(ox, box.y+box.h/2, a2, Math.hypot(tx-ox,ty-(box.y+box.h/2))+40, 12, '#ff66aa', TG(16), 14);
+    }
+    AUD.beep(260+w*30,0.04,'square',0.08);
+    yield 32;
+  }
+  yield 18;
+}
+
+/* ─── NEW gameplay-focused patterns ─── */
+
+/* "Lane Swap" — safe lane flips H↔V; player must reorient each wave */
+function* gLaneSwap(){
+  const box=G.box;
+  const path=[1,2,0,2,1,3,1,0];
+  for(let w=0;w<path.length;w++){
+    const safe=path[w];
+    const vertical=w%2===0;
+    if(vertical){
+      const gapW=box.w/4;
+      showPreview({type:'vBeam',x:box.x+safe*gapW+4,w:gapW-8},TG(22));
+      yield TG(18);
+      for(let i=0;i<4;i++){
+        if(i===safe)continue;
+        spawnBlt(box.x+(i+0.5)*gapW, box.y-14, 0, 2.4, 'boneV','#fff',16);
+      }
+    }else{
+      const rowH=(box.h-16)/4;
+      showPreview({type:'hBeam',y:box.y+8+safe*rowH+2,h:rowH-4},TG(22));
+      yield TG(18);
+      const left=w%4<2;
+      for(let i=0;i<4;i++){
+        if(i===safe)continue;
+        spawnBlt(left?box.x-18:box.x+box.w+18, box.y+8+i*rowH+rowH/2, left?2.5:-2.5, 0,'boneH','#fff',16);
+      }
+    }
+    AUD.beep(220,0.04,'square',0.07);
+    yield 30;
+  }
+  yield 16;
+}
+
+/* "Tracker Gap" — gap slowly follows player X, bones rain around it */
+function* gTrackerGap(){
+  const box=G.box;
+  let gapX=box.x+box.w/2;
+  for(let w=0;w<9;w++){
+    // ease gap toward player (not instant — readable chase)
+    gapX += (G.heart.x - gapX) * 0.35;
+    gapX = clamp(box.x+28, box.x+box.w-28, gapX);
+    const half=22;
+    showPreview({type:'vBeam',x:gapX-half,w:half*2},TG(18));
+    yield TG(14);
+    const cols=6;
+    for(let i=0;i<cols;i++){
+      const x=box.x+12+i*((box.w-24)/(cols-1));
+      if(Math.abs(x-gapX)<half+6)continue;
+      spawnBlt(x, box.y-12, 0, 2.5, 'boneV','#fff',14);
+    }
+    AUD.beep(240,0.04,'square',0.07);
+    yield 28;
+  }
+  yield 16;
+}
+
+/* "Sandwich" — top+bottom pressure, safe band slides mid-box */
+function* gSandwich(){
+  const box=G.box;
+  const mids=[0.5,0.35,0.65,0.45,0.55,0.4,0.6];
+  for(let w=0;w<mids.length;w++){
+    const band=0.22;
+    const mid=mids[w];
+    const top=box.y+box.h*(mid-band/2);
+    const bot=box.y+box.h*(mid+band/2);
+    showPreview({type:'hBeam',y:top,h:bot-top},TG(20));
+    yield TG(16);
+    // bones from top
+    for(let i=0;i<5;i++){
+      const x=box.x+16+i*((box.w-32)/4);
+      spawnBlt(x, box.y-12, 0, 2.3, 'boneV','#fff',13);
+    }
+    // bones from bottom
+    for(let i=0;i<5;i++){
+      const x=box.x+16+i*((box.w-32)/4);
+      spawnBlt(x, box.y+box.h+12, 0, -2.3, 'boneV','#fff',13);
+    }
+    // side pinch outside the band
+    const left=w%2===0;
+    for(let i=0;i<6;i++){
+      const y=box.y+14+i*((box.h-28)/5);
+      if(y>top-2&&y<bot+2)continue;
+      spawnBlt(left?box.x-16:box.x+box.w+16, y, left?2.2:-2.2, 0,'boneH','#fff',12);
+    }
+    AUD.beep(200,0.04,'square',0.07);
+    yield 34;
+  }
+  yield 16;
+}
+
+/* "Weave" — bones from opposite sides at staggered heights, weave through */
+function* gBoneWeave(){
+  const box=G.box;
+  for(let w=0;w<8;w++){
+    const levels=4;
+    for(let i=0;i<levels;i++){
+      const y=box.y+22+i*((box.h-44)/(levels-1));
+      // left column on even rows of this wave, right on odd — creates corridors
+      if((i+w)%2===0){
+        spawnBlt(box.x-16, y, 2.3, 0,'boneH','#fff',13);
+      }else{
+        spawnBlt(box.x+box.w+16, y, -2.3, 0,'boneH','#fff',13);
+      }
+    }
+    AUD.beep(260,0.04,'square',0.07);
+    yield 36;
+  }
+  yield 18;
+}
+
+/* "Alternator" — strict blue→orange→blue rhythm (must swap state on beat) */
+function* gAlternator(){
+  const box=G.box;
+  const seq=['blue','blue','orange','orange','blue','orange','blue','orange','blue','orange'];
+  for(let w=0;w<seq.length;w++){
+    const rule=seq[w];
+    // distinct pre-wave audio cue so color switches are heard under pressure
+    if(w===0||seq[w]!==seq[w-1]){
+      AUD.beep(rule==='blue'?240:520,0.07,'square',0.1);
+      yield 8;
+    }
+    const col=rule==='blue'?'#3aa8ff':'#ff9922';
+    const y=box.y+28+(w%3)*((box.h-56)/2);
+    const fromLeft=rule==='blue';
+    AUD.beep(rule==='blue'?300:460,0.05,'triangle',0.09);
+    spawnBlt(fromLeft?box.x-14:box.x+box.w+14, y, fromLeft?2.3:-2.3, 0,'orb',col,6,rule);
+    spawnBlt(fromLeft?box.x-14:box.x+box.w+14, y+18, fromLeft?2.3:-2.3, 0,'orb',col,6,rule);
+    yield 28;
+  }
+  yield 16;
+}
+
+/* "Blue Rhythm" — jump / don't-jump / jump pattern on a steady beat */
+function* gBlueRhythm(){
+  const h=G.heart, box=G.box;
+  h.mode='blue'; h.vy=0; h.grounded=false; h.coyote=0; h.jumpBuf=99; h.mvx=0;
+  const floorY=box.y+box.h-h.r-4; h.y=box.y+24;
+  showPreview({type:'hBeam',y:floorY-2,h:6,glow:true},420);
+  // pattern: J J - J - J J -  (must learn the rhythm)
+  const mustJump=[1,1,0,1,0,1,1,0,1];
+  for(let i=0;i<mustJump.length;i++){
+    const fromLeft=i%2===0;
+    AUD.beep(mustJump[i]?420:300,0.05,'triangle',0.08);
+    if(mustJump[i]){
+      // low bone — jump
+      spawnBlt(fromLeft?box.x-18:box.x+box.w+18, floorY, fromLeft?1.9:-1.9, 0,'boneH','#fff',15);
+    }else{
+      // high bone — stay down
+      spawnBlt(fromLeft?box.x-18:box.x+box.w+18, floorY-42, fromLeft?1.9:-1.9, 0,'boneH','#fff',14);
+    }
+    yield 50;
+  }
+  yield 36;
+  h.mode='red';
+}
+
+/* "Double Lock" — two sequential locks from different axes */
+function* gDoubleLock(){
+  const box=G.box;
+  for(let wave=0;wave<4;wave++){
+    // horizontal lock first
+    let tx=G.heart.x, ty=G.heart.y;
+    let ox=box.x-20, oy=ty;
+    showPreview({type:'aimLine',x1:ox,y1:oy,x2:tx,y2:ty,col:'#ff66aa'},TG(28));
+    AUD.beep(600,0.05,'sine',0.09);
+    yield TG(24);
+    spawnBlaster(ox, oy, Math.atan2(ty-oy,tx-ox), Math.hypot(tx-ox,ty-oy)+40, 13, '#ff66aa', 14, 16);
+    // vertical lock on NEW position
+    tx=G.heart.x; ty=G.heart.y;
+    ox=tx; oy=box.y-20;
+    showPreview({type:'aimLine',x1:ox,y1:oy,x2:tx,y2:ty,col:'#ffaa44'},TG(26));
+    yield TG(22);
+    spawnBlaster(ox, oy, Math.atan2(ty-oy,tx-ox), Math.hypot(tx-ox,ty-oy)+40, 13, '#ffaa44', 12, 16);
+    // filler side bones while recovering
+    spawnBlt(box.x-16, box.y+box.h*0.5, 2.2, 0,'boneH','#fff',12);
+    spawnBlt(box.x+box.w+16, box.y+box.h*0.5, -2.2, 0,'boneH','#fff',12);
+    yield 36;
+  }
+  yield 18;
+}
+
+/* "Gap Cross" — vertical gap + horizontal gap cross, stay in the intersection */
+function* gGapCross(){
+  const box=G.box;
+  const vPath=[1,2,3,2,1,0,1,2];
+  const hPath=[2,1,0,1,2,3,2,1];
+  for(let w=0;w<vPath.length;w++){
+    const vg=vPath[w], hg=hPath[w];
+    const gapW=box.w/5, rowH=(box.h-16)/5;
+    showPreview({type:'vBeam',x:box.x+vg*gapW+4,w:gapW-8},TG(20));
+    showPreview({type:'hBeam',y:box.y+8+hg*rowH+2,h:rowH-4},TG(20));
+    yield TG(16);
+    // vertical rain
+    for(let i=0;i<5;i++){
+      if(i===vg)continue;
+      spawnBlt(box.x+(i+0.5)*gapW, box.y-12, 0, 2.2, 'boneV','#fff',15);
+    }
+    // horizontal walls
+    const left=w%2===0;
+    for(let i=0;i<5;i++){
+      if(i===hg)continue;
+      spawnBlt(left?box.x-18:box.x+box.w+18, box.y+8+i*rowH+rowH/2, left?2.3:-2.3, 0,'boneH','#fff',15);
+    }
+    AUD.beep(210,0.04,'square',0.07);
+    yield 32;
+  }
+  yield 16;
+}
+
+/* Gaster Hands — fixed points OUTSIDE the box, then diagonal beams / spread */
+function* gGasterHands(){
+  const box=G.box, cx=box.x+box.w/2, cy=box.y+box.h/2;
+  const hands=[
+    {x:30, y:80},
+    {x:W-30, y:80},
+    {x:40, y:H-90},
+    {x:W-40, y:H-90},
+  ];
+  for(let wave=0;wave<3;wave++){
+    const pair=wave%2===0 ? [hands[0],hands[1]] : [hands[2],hands[3]];
+    // telegraph: aim from outside toward box center / player
+    for(const hand of pair){
+      const tx=G.heart.x, ty=G.heart.y;
+      showPreview({type:'aimLine',x1:hand.x,y1:hand.y,x2:tx,y2:ty,col:'#ddddff'},TG(36));
+      showPreview({type:'eye',x:hand.x,y:hand.y,r:18},TG(36));
+    }
+    AUD.beep(120,0.12,'sawtooth',0.14,60);
+    yield TG(32);
+    for(const hand of pair){
+      const tx=G.heart.x, ty=G.heart.y;
+      const ang=Math.atan2(ty-hand.y, tx-hand.x);
+      const len=Math.hypot(tx-hand.x,ty-hand.y)+60;
+      spawnBlaster(hand.x, hand.y, ang, len, 14, '#ccddee', 10, 18);
+      // fan of orbs from the hand
+      for(let k=-2;k<=2;k++){
+        const a=ang+k*0.18;
+        spawnBlt(hand.x, hand.y, Math.cos(a)*2.4, Math.sin(a)*2.4, 'orb', '#e8e8ff', 5);
+      }
+    }
+    yield 48;
+  }
+  // final: all four hands fire toward center
+  for(const hand of hands){
+    showPreview({type:'aimLine',x1:hand.x,y1:hand.y,x2:cx,y2:cy,col:'#ffaaaa'},TG(28));
+  }
+  yield TG(24);
+  for(const hand of hands){
+    const ang=Math.atan2(cy-hand.y, cx-hand.x);
+    spawnBlaster(hand.x, hand.y, ang, Math.hypot(cx-hand.x,cy-hand.y)+40, 12, '#ff8888', 12, 16);
+  }
+  yield 50;
+}
+
+/* ─── BLASTER-HEAVY PATTERNS ─── */
+
+/* Quad corner blasters converging on player */
+function* gBlasterCorners(){
+  const box=G.box;
+  for(let w=0;w<5;w++){
+    const tx=G.heart.x, ty=G.heart.y;
+    const corners=[
+      {x:box.x-20,y:box.y-20},{x:box.x+box.w+20,y:box.y-20},
+      {x:box.x-20,y:box.y+box.h+20},{x:box.x+box.w+20,y:box.y+box.h+20},
+    ];
+    for(const c of corners){
+      showPreview({type:'aimLine',x1:c.x,y1:c.y,x2:tx,y2:ty,col:'#ff6688'},TG(22));
+    }
+    yield TG(18);
+    for(const c of corners){
+      const ang=Math.atan2(ty-c.y, tx-c.x);
+      spawnBlaster(c.x,c.y,ang,Math.hypot(tx-c.x,ty-c.y)+40,12,'#ff6688',12,14);
+    }
+    AUD.beep(520,0.06,'sawtooth',0.12);
+    yield 40;
+  }
+  yield 12;
+}
+
+/* Rotating ring of blasters around the box */
+function* gBlasterWheel(){
+  const box=G.box, cx=box.x+box.w/2, cy=box.y+box.h/2;
+  for(let wave=0;wave<4;wave++){
+    const n=8, rad=Math.max(box.w,box.h)*0.72, base=wave*0.22;
+    // bias aim point toward player so pure center-hold / floor-hold fails
+    const tx=cx+(G.heart.x-cx)*0.4;
+    const ty=cy+(G.heart.y-cy)*0.4;
+    for(let i=0;i<n;i++){
+      const a=base+i*(Math.PI*2/n);
+      const bx=cx+Math.cos(a)*rad, by=cy+Math.sin(a)*rad;
+      const ang=Math.atan2(ty-by, tx-bx);
+      spawnBlaster(bx,by,ang,rad+36,12,'#ff8866',TG(18),14);
+    }
+    // rotating bone ring residual
+    for(let k=0;k<4;k++){
+      const a=base+k*(Math.PI/2)+0.4;
+      spawnBlt(cx+Math.cos(a)*20, cy+Math.sin(a)*20, Math.cos(a)*1.4, Math.sin(a)*1.4, 'orb','#ffaa88',5);
+    }
+    // deny floor camp
+    spawnBlt(box.x+20, box.y+box.h+8, 0.3, -2.5, 'boneV','#fff',12);
+    spawnBlt(box.x+box.w-20, box.y+box.h+8, -0.3, -2.5, 'boneV','#fff',12);
+    AUD.beep(220+wave*30,0.06,'sine',0.1);
+    yield 52;
+  }
+  yield 14;
+}
+
+function* gBlasterSweepGrid(){
+  const box=G.box;
+  for(let wave=0;wave<4;wave++){
+    const safeH=(wave)%4;
+    const safeV=(wave+2)%4;
+    // horizontal rows
+    for(let i=0;i<4;i++){
+      if(i===safeH)continue;
+      const y=box.y+12+i*((box.h-24)/3);
+      spawnBlaster(box.x-16,y,0,box.w+32,13,'#66aaff',TG(20),15);
+    }
+    yield 28;
+    // vertical columns soon after — no time to park at bottom
+    for(let i=0;i<4;i++){
+      if(i===safeV)continue;
+      const x=box.x+12+i*((box.w-24)/3);
+      spawnBlaster(x,box.y-16,Math.PI/2,box.h+32,13,'#66aaff',TG(18),15);
+    }
+    // leftover floor scrape on last beams
+    if(wave>=1){
+      spawnBlaster(box.x-14, box.y+box.h-14, 0, box.w+28, 10, '#99ccff', 10, 12);
+    }
+    AUD.beep(400,0.05,'sine',0.09);
+    yield 44;
+  }
+  yield 14;
+}
+
+function* gBlasterTripleLock(){
+  const box=G.box;
+  for(let w=0;w<4;w++){
+    for(let k=0;k<3;k++){
+      const tx=G.heart.x+rnd(-8,8), ty=G.heart.y+rnd(-8,8);
+      const side=k%3;
+      let ox,oy;
+      if(side===0){ox=box.x-22;oy=ty;}
+      else if(side===1){ox=box.x+box.w+22;oy=ty;}
+      else{ox=tx;oy=box.y-22;}
+      const ang=Math.atan2(ty-oy,tx-ox);
+      showPreview({type:'aimLine',x1:ox,y1:oy,x2:tx,y2:ty,col:'#ff88cc'},TG(14));
+      spawnBlaster(ox,oy,ang,Math.hypot(tx-ox,ty-oy)+45,12,'#ff88cc',TG(14),12);
+      yield 16;
+    }
+    AUD.beep(600,0.05,'sine',0.1);
+    yield 28;
+  }
+  yield 12;
+}
+
+/* Soft edge pressure — runs in parallel without flooding the box (layering BG) */
+function* gEdgePressure(){
+  const box=G.box;
+  for(let w=0;w<12;w++){
+    const side=w%4;
+    if(side===0||side===2){
+      const x=side===0?box.x+14:box.x+box.w-14;
+      spawnBlt(x, box.y-10, 0, 1.85, 'boneV','#cccccc',12);
+    }else{
+      const y=side===1?box.y+14:box.y+box.h-14;
+      const left=w%2===0;
+      spawnBlt(left?box.x-14:box.x+box.w+14, y, left?1.7:-1.7, 0,'boneH','#cccccc',12);
+    }
+    yield 32;
+  }
+}
+
+/* ─── COMPOSITE ATTACKS — two orthogonal problems at once ─── */
+
+/* Walls + color orbs: hold safe row while resolving blue/orange */
+function* gWallsAndColor(){
+  const box=G.box;
+  const rowH=(box.h-20)/5;
+  const path=[2,1,0,1,2,3,2,1];
+  for(let w=0;w<path.length;w++){
+    const safe=path[w], left=w%2===0;
+    showPreview({type:'hBeam',y:box.y+10+safe*rowH+2,h:rowH-4},TG(18));
+    yield TG(14);
+    for(let i=0;i<5;i++){
+      if(i===safe)continue;
+      spawnBlt(left?box.x-18:box.x+box.w+18, box.y+10+i*rowH+rowH/2, left?2.6:-2.6, 0,'boneH','#fff',18);
+    }
+    // color orb on the SAFE lane — must still obey blue/orange
+    const rule=w%2===0?'blue':'orange';
+    const col=rule==='blue'?'#3aa8ff':'#ff9922';
+    const sy=box.y+10+safe*rowH+rowH/2;
+    spawnBlt(!left?box.x-14:box.x+box.w+14, sy, !left?2.4:-2.4, 0,'orb',col,6,rule);
+    AUD.beep(rule==='blue'?300:460,0.04,'triangle',0.08);
+    yield 28;
+  }
+  yield 14;
+}
+
+/* Rain + side lock: vertical gaps while a blaster locks your X */
+function* gRainAndLock(){
+  const box=G.box;
+  const gapW=box.w/5;
+  const path=[2,1,0,1,2,3,4,3,2];
+  for(let w=0;w<path.length;w++){
+    const gIdx=path[w];
+    showPreview({type:'vBeam',x:box.x+gIdx*gapW+4,w:gapW-8},TG(16));
+    if(w%2===1){
+      const tx=G.heart.x, ty=G.heart.y;
+      const ox=w%4===1?box.x-18:box.x+box.w+18;
+      showPreview({type:'aimLine',x1:ox,y1:ty,x2:tx,y2:ty,col:'#ff66aa'},TG(16));
+    }
+    yield TG(14);
+    for(let i=0;i<5;i++){
+      if(i===gIdx)continue;
+      spawnBlt(box.x+(i+0.5)*gapW, box.y-14, 0, 2.5, 'boneV','#fff',16);
+    }
+    if(w%2===1){
+      const tx=G.heart.x, ty=G.heart.y;
+      const ox=w%4===1?box.x-18:box.x+box.w+18;
+      spawnBlaster(ox, ty, Math.atan2(0, tx-ox), box.w+50, 12, '#ff66aa', 12, 14);
+    }
+    AUD.beep(220,0.04,'square',0.07);
+    yield 26;
+  }
+  yield 14;
+}
+
+/* Slider edges + center spiral orbs */
+function* gSliderSpiral(){
+  const box=G.box, cx=box.x+box.w/2, cy=box.y+box.h/2;
+  let a=0;
+  for(let w=0;w<24;w++){
+    // edge sliders every other beat
+    if(w%2===0){
+      const dir=w%4===0?1:-1;
+      spawnBlt(box.x+16, dir>0?box.y-8:box.y+box.h+8, 0, dir*2.3, 'boneV','#fff',14);
+      spawnBlt(box.x+box.w-16, dir>0?box.y-8:box.y+box.h+8, 0, dir*2.3, 'boneV','#fff',14);
+    }
+    // spiral from center
+    const r=1.5+(w/24)*1.4;
+    spawnBlt(cx, cy, Math.cos(a)*r, Math.sin(a)*r, 'orb', '#ff44ff', 5);
+    spawnBlt(cx, cy, Math.cos(a+Math.PI)*r, Math.sin(a+Math.PI)*r, 'orb', '#44ffff', 5);
+    a+=0.32;
+    AUD.beep(280+w*8,0.03,'sine',0.06);
+    yield 14;
+  }
+  yield 16;
+}
+
+/* Pinch corridor + homing blaster midway */
+function* gPinchLock(){
+  const box=G.box;
+  for(let w=0;w<7;w++){
+    const gap=0.42-w*0.035;
+    const mid=0.5+(w%2===0?-0.1:0.1);
+    const safeTop=box.y+box.h*(mid-gap/2);
+    const safeBot=box.y+box.h*(mid+gap/2);
+    showPreview({type:'hBeam',y:safeTop,h:safeBot-safeTop},TG(16));
+    yield TG(12);
+    const left=w%2===0;
+    for(let i=0;i<8;i++){
+      const y=box.y+12+i*((box.h-24)/7);
+      if(y>safeTop-4&&y<safeBot+4)continue;
+      spawnBlt(left?box.x-16:box.x+box.w+16, y, left?2.5:-2.5, 0,'boneH','#fff',12);
+    }
+    if(w===2||w===5){
+      const tx=G.heart.x, ty=G.heart.y;
+      const ox=left?box.x+box.w+20:box.x-20;
+      const ang=Math.atan2(ty-(box.y+box.h/2), tx-ox);
+      showPreview({type:'aimLine',x1:ox,y1:box.y+box.h/2,x2:tx,y2:ty,col:'#ff66aa'},TG(14));
+      spawnBlaster(ox, box.y+box.h/2, ang, Math.hypot(tx-ox,ty-(box.y+box.h/2))+40, 13, '#ff66aa', TG(14), 14);
+    }
+    yield 28;
+  }
+  yield 14;
+}
+
+/* Blue hop while color orbs cross the air */
+function* gBlueColorHop(){
+  const h=G.heart, box=G.box;
+  h.mode='blue'; h.vy=0; h.grounded=false; h.coyote=0; h.jumpBuf=99; h.mvx=0;
+  const floorY=box.y+box.h-h.r-4; h.y=box.y+22;
+  showPreview({type:'hBeam',y:floorY-2,h:6,glow:true},380);
+  for(let i=0;i<7;i++){
+    const fromRight=i%2===0;
+    spawnBlt(fromRight?box.x+box.w+18:box.x-18, floorY, fromRight?-2.0:2.0, 0,'boneH','#fff',15);
+    // mid-air color threat
+    const rule=i%2===0?'orange':'blue';
+    const col=rule==='blue'?'#3aa8ff':'#ff9922';
+    spawnBlt(fromRight?box.x-14:box.x+box.w+14, floorY-36, fromRight?2.2:-2.2, 0,'orb',col,6,rule);
+    AUD.beep(rule==='blue'?320:440,0.04,'triangle',0.08);
+    yield 48;
+  }
+  yield 36;
+  h.mode='red';
+}
+
+/* Zone spikes + mirror orbs */
+function* gZoneMirror(){
+  const box=G.box, cx=box.x+box.w/2, cy=box.y+box.h/2;
+  for(let w=0;w<7;w++){
+    const strips=3, sw=box.w/strips, safe=w%3;
+    for(let s=0;s<strips;s++){
+      if(s===safe)continue;
+      showPreview({type:'vBeam',x:box.x+s*sw+4,w:sw-8},TG(16));
+    }
+    yield TG(12);
+    for(let s=0;s<strips;s++){
+      if(s===safe)continue;
+      for(let i=0;i<3;i++){
+        const x=box.x+s*sw+(i+0.5)*(sw/3);
+        spawnBlt(x, box.y+box.h+8, 0, -2.7, 'boneV','#fff',13);
+      }
+    }
+    // mirror shot
+    const hx=G.heart.x, hy=G.heart.y;
+    const mx=cx-(hx-cx), my=cy-(hy-cy);
+    const d=Math.hypot(hx-mx,hy-my)||1;
+    spawnBlt(mx, my, ((hx-mx)/d)*2.5, ((hy-my)/d)*2.5, 'orb', '#ffaacc', 6);
+    AUD.beep(260,0.04,'square',0.07);
+    yield 30;
+  }
+  yield 14;
+}
+
+/* Crossfire + alternating color walls */
+function* gCrossColor(){
+  const box=G.box;
+  for(let w=0;w<6;w++){
+    const hx=G.heart.x, hy=G.heart.y;
+    showPreview({type:'hBeam',y:hy-5,h:10},TG(12));
+    showPreview({type:'vBeam',x:hx-5,w:10},TG(12));
+    yield TG(10);
+    spawnBlt(box.x-5, hy, 3.1,0,'orb','#ff2222',5);
+    spawnBlt(box.x+box.w+5, hy,-3.1,0,'orb','#ff2222',5);
+    spawnBlt(hx,box.y-5,0,3.1,'orb','#ff2222',5);
+    spawnBlt(hx,box.y+box.h+5,0,-3.1,'orb','#ff2222',5);
+    // color side walls
+    const rule=w%2===0?'blue':'orange';
+    const col=rule==='blue'?'#3aa8ff':'#ff9922';
+    for(let i=0;i<3;i++){
+      const y=box.y+30+i*((box.h-60)/2);
+      spawnBlt(box.x-14, y, 2.3, 0,'orb',col,5,rule);
+      spawnBlt(box.x+box.w+14, y, -2.3, 0,'orb',col,5,rule);
+    }
+    AUD.beep(400,0.04,'square',0.07);
+    yield 24;
+  }
+  yield 16;
+}
+
+/* Gap cross with delayed second axis (harder timing) */
+function* gGapCrossHard(){
+  const box=G.box;
+  const vPath=[1,2,3,2,1,0,1,2,3];
+  const hPath=[2,1,0,1,2,3,2,1,0];
+  for(let w=0;w<vPath.length;w++){
+    const vg=vPath[w], hg=hPath[w];
+    const gapW=box.w/5, rowH=(box.h-16)/5;
+    showPreview({type:'vBeam',x:box.x+vg*gapW+4,w:gapW-8},TG(14));
+    yield TG(10);
+    for(let i=0;i<5;i++){
+      if(i===vg)continue;
+      spawnBlt(box.x+(i+0.5)*gapW, box.y-12, 0, 2.5, 'boneV','#fff',15);
+    }
+    // horizontal arrives mid-dodge
+    yield 10;
+    showPreview({type:'hBeam',y:box.y+8+hg*rowH+2,h:rowH-4},10);
+    const left=w%2===0;
+    for(let i=0;i<5;i++){
+      if(i===hg)continue;
+      spawnBlt(left?box.x-18:box.x+box.w+18, box.y+8+i*rowH+rowH/2, left?2.6:-2.6, 0,'boneH','#fff',14);
+    }
+    AUD.beep(230,0.04,'square',0.07);
+    yield 22;
+  }
+  yield 14;
+}
+
+/* ─── helper: clear leftover bullets between acts (prevents double-attack feel) ─── */
+function clearAtkField(){
+  G.bullets=[]; G.blasters=[]; G.previews=[];
+}
+
+/* ─── PHASE 3 — fully authored multi-act finale ─── */
+function* gLastStandFinale(){
+  const box=G.box, cx=box.x+box.w/2, cy=box.y+box.h/2;
+  const rowH=(box.h-20)/5;
+  const diag=Math.hypot(box.w,box.h);
+
+  // ═══ ACT 1 — Opening silence → bone walls (readable safe row) ═══
+  AUD.beep(90,0.7,'sine',0.14,50);
+  showPreview({type:'eye',x:cx,y:cy,r:40},55);
+  triggerGlitch(0.6, 20);
+  yield 55;
+  const safePattern=[1,2,3,2,1,0,1,2];
+  for(let w=0;w<safePattern.length;w++){
+    const safe=safePattern[w], left=w%2===0;
+    showPreview({type:'hBeam',y:box.y+10+safe*rowH+2,h:rowH-4},TG(18));
+    yield TG(14);
+    for(let i=0;i<5;i++){
+      if(i===safe)continue;
+      spawnBlt(left?box.x-20:box.x+box.w+20, box.y+10+i*rowH+rowH/2, left?4.2:-4.2,0,'boneH','#fff',20);
+    }
+    AUD.beep(180+w*10,0.04,'square',0.08);
+    yield 24;
+  }
+  clearAtkField(); yield 14;
+
+  // ═══ ACT 2 — Blaster corridor (safe lane marches) ═══
+  let qsafe=1;
+  for(let wave=0;wave<6;wave++){
+    for(let i=0;i<4;i++){
+      if(i===qsafe)continue;
+      const y=box.y+18+i*((box.h-36)/3);
+      spawnBlaster(box.x-18,y,0,box.w+36,14,'#ff4444',TG(30),18);
+    }
+    AUD.beep(480+wave*25,0.05,'sine',0.1);
+    qsafe=(qsafe+(wave<3?1:-1)+4)%4;
+    yield 56;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 3 — Homing locks (move after the line) ═══
+  for(let wave=0;wave<5;wave++){
+    const fromLeft=wave%2===0;
+    const ox=fromLeft?box.x-22:box.x+box.w+22;
+    const oy=G.heart.y;
+    const tx=G.heart.x, ty=G.heart.y;
+    showPreview({type:'aimLine',x1:ox,y1:oy,x2:tx,y2:ty,col:'#ff66aa'},TG(34));
+    AUD.beep(640,0.05,'sine',0.1);
+    yield TG(30);
+    const hx=G.heart.x, hy=G.heart.y;
+    const ang=Math.atan2(hy-oy, hx-ox);
+    spawnBlaster(ox, oy, ang, Math.hypot(hx-ox,hy-oy)+55, 13, '#ff66aa', 14, 16);
+    yield 38;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 4 — Blue soul stairs + side bones ═══
+  G.heart.mode='blue'; G.heart.vy=0; G.heart.grounded=true;
+  G.heart.y=box.y+box.h-G.heart.r-2;
+  AUD.beep(300,0.12,'sine',0.12,180);
+  yield 20;
+  for(let i=0;i<8;i++){
+    const fromLeft=i%2===0;
+    const midY=box.y+box.h*0.45;
+    const floorY=box.y+box.h-18;
+    showPreview({type:'hBeam',y:floorY-6,h:10},TG(16));
+    yield TG(12);
+    spawnBlt(fromLeft?box.x-18:box.x+box.w+18, midY, fromLeft?2.2:-2.2, 0,'boneH','#fff',14);
+    spawnBlt(fromLeft?box.x-18:box.x+box.w+18, floorY, fromLeft?2.0:-2.0, 0,'boneH','#fff',16);
+    if(i%3===2){
+      spawnBlt(box.x+(i%5+0.5)*(box.w/5), box.y-12, 0, 2.4, 'boneV','#fff',14);
+    }
+    AUD.beep(220,0.04,'square',0.07);
+    yield 34;
+  }
+  clearAtkField();
+  G.heart.mode='red'; yield 14;
+
+  // ═══ ACT 5 — Crossing X + color orbs ═══
+  const a1=Math.atan2(box.h,box.w), a2=Math.atan2(box.h,-box.w);
+  for(let wave=0;wave<4;wave++){
+    AUD.beep(260,0.08,'sawtooth',0.12,420);
+    spawnBlaster(box.x,box.y,a1,diag,14,'#ff44ff',TG(28),18,a1-0.5);
+    spawnBlaster(box.x+box.w,box.y,a2,diag,14,'#ff44ff',TG(28),18,a2+0.5);
+    for(let k=0;k<3;k++){
+      const fromLeft=k%2===0;
+      const col=fromLeft?'#3aa8ff':'#ff9922', rule=fromLeft?'blue':'orange';
+      spawnBlt(fromLeft?box.x-14:box.x+box.w+14, box.y+30+k*28, fromLeft?2.4:-2.4,0,'orb',col,6,rule);
+    }
+    yield 50;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 6 — Ring close + vertical rain ═══
+  for(let wave=0;wave<5;wave++){
+    const n=10, rad=Math.max(box.w,box.h)*0.72;
+    for(let i=0;i<n;i++){
+      const a=wave*0.2+i*(Math.PI*2/n);
+      const bx=cx+Math.cos(a)*rad, by=cy+Math.sin(a)*rad;
+      const spd=1.1+wave*0.08;
+      spawnBlt(bx,by,(cx-bx)/rad*spd,(cy-by)/rad*spd,'orb','#fff',5);
+    }
+    const gap=wave%5;
+    for(let j=0;j<5;j++){
+      if(j===gap)continue;
+      spawnBlt(box.x+(j+0.5)*(box.w/5),box.y-12,0,2.6,'boneV','#fff',15);
+    }
+    AUD.beep(200+wave*30,0.05,'sine',0.09);
+    yield 40;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 7 — Corner blasters + sandwich bones ═══
+  for(let w=0;w<4;w++){
+    const corners=[[box.x-20,box.y-20],[box.x+box.w+20,box.y-20],[box.x-20,box.y+box.h+20],[box.x+box.w+20,box.y+box.h+20]];
+    for(const [bx,by] of corners){
+      const ang=Math.atan2(cy-by,cx-bx);
+      spawnBlaster(bx,by,ang,diag*0.7,12,'#ff6688',TG(22),14);
+    }
+    // horizontal sandwich
+    spawnBlt(cx, box.y-14, 0, 2.8, 'boneV','#fff',18);
+    spawnBlt(cx-40, box.y-14, 0, 2.8, 'boneV','#fff',16);
+    spawnBlt(cx+40, box.y-14, 0, 2.8, 'boneV','#fff',16);
+    AUD.beep(320,0.07,'sawtooth',0.11,200);
+    yield 54;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 8 — Blue soul drop + color alternating ═══
+  G.heart.mode='blue'; G.heart.vy=0; G.heart.grounded=true;
+  G.heart.y=box.y+box.h-G.heart.r-2;
+  yield 16;
+  for(let i=0;i<7;i++){
+    const rule=i%2===0?'blue':'orange';
+    const col=rule==='blue'?'#3aa8ff':'#ff9922';
+    const fromLeft=i%2===0;
+    spawnBlt(fromLeft?box.x-16:box.x+box.w+16, box.y+box.h-22, fromLeft?2.3:-2.3,0,'orb',col,6,rule);
+    spawnBlt(box.x+(i%5+0.5)*(box.w/5), box.y-12, 0, 2.5, 'boneV','#fff',14);
+    yield 36;
+  }
+  clearAtkField();
+  G.heart.mode='red'; yield 14;
+
+  // ═══ ACT 9 — Alternating color storm + blaster X ═══
+  for(let wave=0;wave<5;wave++){
+    spawnBlaster(box.x,box.y,a1,diag,13,'#ff44aa',TG(24),16,a1-0.4);
+    spawnBlaster(box.x+box.w,box.y,a2,diag,13,'#ff44aa',TG(24),16,a2+0.4);
+    for(let k=0;k<4;k++){
+      const rule=k%2===0?'blue':'orange';
+      const col=rule==='blue'?'#3aa8ff':'#ff9922';
+      const y=box.y+24+k*((box.h-48)/3);
+      spawnBlt(box.x-12,y,2.5,0,'orb',col,6,rule);
+      spawnBlt(box.x+box.w+12,y,-2.5,0,'orb',col,6,rule);
+    }
+    AUD.beep(280+wave*20,0.06,'square',0.1);
+    yield 48;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 10 — CLIMAX: everything at once ═══
+  triggerGlitch(1.4, 28);
+  AUD.beep(80,0.4,'sawtooth',0.18,40);
+  showPreview({type:'eye',x:cx,y:cy,r:50},40);
+  yield 36;
+  // spinning ring
+  for(let i=0;i<14;i++){
+    const a=i*(Math.PI*2/14);
+    const rad=Math.max(box.w,box.h)*0.8;
+    const bx=cx+Math.cos(a)*rad, by=cy+Math.sin(a)*rad;
+    spawnBlaster(bx,by,Math.atan2(cy-by,cx-bx),rad+20,11,'#ff2244',TG(18),14);
+  }
+  yield 20;
+  // rain with moving gap
+  for(let i=0;i<12;i++){
+    const gap=(i*2)%5;
+    for(let j=0;j<5;j++){
+      if(j===gap)continue;
+      spawnBlt(box.x+(j+0.5)*(box.w/5),box.y-12,0,3.0,'boneV','#fff',15);
+    }
+    if(i%3===0){
+      spawnBlt(box.x-16, cy, 2.8, 0,'boneH','#fff',14);
+      spawnBlt(box.x+box.w+16, cy, -2.8, 0,'boneH','#fff',14);
+    }
+    yield 22;
+  }
+  yield 50;
+}
+
+/* ─── PHASE 4 — W.D. GASTER intervenes (dense, multi-mechanic) ─── */
+function* gGasterFinale(){
+  const box=G.box, cx=box.x+box.w/2, cy=box.y+box.h/2;
+  const diag=Math.hypot(box.w,box.h);
+  const hands=[
+    {x:24,y:70},{x:W-24,y:70},{x:24,y:H-80},{x:W-24,y:H-80},
+    {x:W/2,y:40},{x:W/2,y:H-50},
+  ];
+
+  // ═══ ACT 1 — Hands of the void (outside the box) ═══
+  triggerGlitch(1.2, 22);
+  AUD.beep(60,0.5,'sawtooth',0.16,30);
+  for(let wave=0;wave<5;wave++){
+    const pair=[hands[wave%6], hands[(wave+2)%6], hands[(wave+4)%6]];
+    for(const hand of pair){
+      showPreview({type:'aimLine',x1:hand.x,y1:hand.y,x2:G.heart.x,y2:G.heart.y,col:'#cc88ff'},TG(24));
+      showPreview({type:'eye',x:hand.x,y:hand.y,r:12},TG(24));
+    }
+    yield TG(20);
+    for(const hand of pair){
+      const tx=G.heart.x, ty=G.heart.y;
+      spawnBlaster(hand.x, hand.y, Math.atan2(ty-hand.y,tx-hand.x), Math.hypot(tx-hand.x,ty-hand.y)+50, 13, '#cc88ff', 10, 15);
+    }
+    AUD.beep(100,0.1,'sawtooth',0.14,50);
+    yield 42;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 2 — Blaster wheel (rotating spokes) ═══
+  for(let wave=0;wave<4;wave++){
+    const n=8, rad=Math.max(box.w,box.h)*0.78, base=wave*0.28;
+    for(let i=0;i<n;i++){
+      const a=base+i*(Math.PI*2/n);
+      const bx=cx+Math.cos(a)*rad, by=cy+Math.sin(a)*rad;
+      spawnBlaster(bx,by,Math.atan2(cy-by,cx-bx),rad+24,11,'#aa66ff',TG(16),12);
+    }
+    spawnBlt(box.x+12, box.y-10, 0, 2.3, 'boneV','#8866aa',14);
+    spawnBlt(box.x+box.w-12, box.y-10, 0, 2.3, 'boneV','#8866aa',14);
+    AUD.beep(200+wave*35,0.06,'sine',0.1);
+    yield 50;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 3 — Triple sequential locks + color ═══
+  for(let w=0;w<6;w++){
+    for(let k=0;k<3;k++){
+      const tx=G.heart.x, ty=G.heart.y;
+      const ox=k===0?box.x-24:k===1?box.x+box.w+24:tx;
+      const oy=k===2?box.y-24:ty;
+      showPreview({type:'aimLine',x1:ox,y1:oy,x2:tx,y2:ty,col:'#ff66ee'},TG(11));
+      spawnBlaster(ox,oy,Math.atan2(ty-oy,tx-ox),Math.hypot(tx-ox,ty-oy)+40,12,'#ff66ee',TG(11),11);
+      yield 11;
+    }
+    const rule=w%2===0?'blue':'orange';
+    const col=rule==='blue'?'#3aa8ff':'#ff9922';
+    spawnBlt(box.x-12, cy, 2.7, 0, 'orb', col, 6, rule);
+    spawnBlt(box.x+box.w+12, cy, -2.7, 0, 'orb', col, 6, rule);
+    yield 28;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 4 — Blue soul under void gravity ═══
+  G.heart.mode='blue'; G.heart.vy=0; G.heart.grounded=true;
+  G.heart.y=box.y+box.h-G.heart.r-2;
+  AUD.beep(250,0.15,'sine',0.12,120);
+  yield 18;
+  for(let i=0;i<9;i++){
+    const fromLeft=i%2===0;
+    spawnBlt(fromLeft?box.x-18:box.x+box.w+18, box.y+box.h-20, fromLeft?2.1:-2.1,0,'boneH','#bb88ff',15);
+    if(i%2===0){
+      const gap=1+(i%3);
+      for(let j=0;j<5;j++){
+        if(j===gap)continue;
+        spawnBlt(box.x+(j+0.5)*(box.w/5),box.y-12,0,2.5,'boneV','#aa77dd',14);
+      }
+    }
+    // occasional lock while blue
+    if(i%4===3){
+      const tx=G.heart.x, ty=G.heart.y;
+      showPreview({type:'aimLine',x1:box.x-20,y1:ty,x2:tx,y2:ty,col:'#ff66ee'},TG(20));
+      yield TG(16);
+      spawnBlaster(box.x-20, ty, 0, box.w+40, 12, '#ff66ee', 12, 14);
+    }
+    yield 32;
+  }
+  clearAtkField();
+  G.heart.mode='red'; yield 14;
+
+  // ═══ ACT 5 — Cross X + bone rain ═══
+  const a1=Math.atan2(box.h,box.w), a2=Math.atan2(box.h,-box.w);
+  for(let w=0;w<5;w++){
+    spawnBlaster(box.x,box.y,a1,diag,14,'#dd44ff',TG(18),15,a1-0.4);
+    spawnBlaster(box.x+box.w,box.y,a2,diag,14,'#dd44ff',TG(18),15,a2+0.4);
+    const gap=w%5;
+    for(let j=0;j<5;j++){
+      if(j===gap)continue;
+      spawnBlt(box.x+(j+0.5)*(box.w/5),box.y-12,0,3.0,'boneV','#aa88cc',15);
+    }
+    AUD.beep(280,0.08,'sawtooth',0.12,380);
+    yield 46;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 6 — Sweep grid (horizontal then vertical) ═══
+  for(let wave=0;wave<3;wave++){
+    // horizontal beams
+    for(let i=0;i<4;i++){
+      if(i===((wave+1)%4))continue;
+      const y=box.y+16+i*((box.h-32)/3);
+      spawnBlaster(box.x-16,y,0,box.w+32,12,'#9966ff',TG(18),14);
+    }
+    yield 40;
+    // vertical beams
+    for(let i=0;i<4;i++){
+      if(i===((wave+2)%4))continue;
+      const x=box.x+16+i*((box.w-32)/3);
+      spawnBlaster(x,box.y-16,Math.PI/2,box.h+32,12,'#9966ff',TG(18),14);
+    }
+    AUD.beep(360,0.06,'sine',0.1);
+    yield 42;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 7 — Corner + center + hands ═══
+  for(let w=0;w<4;w++){
+    for(const hand of hands){
+      showPreview({type:'aimLine',x1:hand.x,y1:hand.y,x2:cx,y2:cy,col:'#ffffff'},TG(18));
+    }
+    yield TG(14);
+    for(const hand of hands){
+      spawnBlaster(hand.x,hand.y,Math.atan2(cy-hand.y,cx-hand.x),Math.hypot(cx-hand.x,cy-hand.y)+30,12,'#ffffff',10,16);
+    }
+    // ring of orbs
+    for(let i=0;i<8;i++){
+      const a=w*0.3+i*(Math.PI*2/8);
+      spawnBlt(cx,cy,Math.cos(a)*1.8,Math.sin(a)*1.8,'orb','#cc66ff',5);
+    }
+    yield 48;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 8 — Color chaos under pressure ═══
+  for(let wave=0;wave<6;wave++){
+    for(let k=0;k<5;k++){
+      const rule=k%2===0?'blue':'orange';
+      const col=rule==='blue'?'#3aa8ff':'#ff9922';
+      const y=box.y+20+k*((box.h-40)/4);
+      spawnBlt(box.x-12,y,2.6+(wave*0.05),0,'orb',col,6,rule);
+      spawnBlt(box.x+box.w+12,y,-(2.6+(wave*0.05)),0,'orb',col,6,rule);
+    }
+    if(wave%2===1){
+      const tx=G.heart.x, ty=G.heart.y;
+      spawnBlaster(box.x-20,ty,0,box.w+40,11,'#ff66cc',TG(16),12);
+    }
+    yield 36;
+  }
+  clearAtkField(); yield 12;
+
+  // ═══ ACT 9 — CLIMAX: all hands + spiral + rain ═══
+  triggerGlitch(2.0, 36);
+  AUD.beep(50,0.6,'sawtooth',0.2,25);
+  showPreview({type:'eye',x:cx,y:cy,r:55},45);
+  yield 40;
+  for(const hand of hands){
+    spawnBlaster(hand.x,hand.y,Math.atan2(cy-hand.y,cx-hand.x),Math.hypot(cx-hand.x,cy-hand.y)+35,14,'#fff',12,20);
+  }
+  // dual spiral
+  let a=0;
+  for(let i=0;i<24;i++){
+    const r=1.5+(i/24)*2.0;
+    spawnBlt(cx,cy,Math.cos(a)*r,Math.sin(a)*r,'orb','#cc66ff',5);
+    spawnBlt(cx,cy,Math.cos(a+Math.PI)*r,Math.sin(a+Math.PI)*r,'orb','#66ccff',5);
+    a+=0.38;
+    if(i%4===0){
+      const gap=i%5;
+      for(let j=0;j<5;j++){
+        if(j===gap)continue;
+        spawnBlt(box.x+(j+0.5)*(box.w/5),box.y-12,0,2.8,'boneV','#aa88ff',14);
+      }
+    }
+    yield 8;
+  }
+  yield 55;
+}
+
+/* tags: used by AI to avoid repeats + counter player style
+   mover  = punishes movement (blue orbs, dense patterns)
+   camper = punishes standing still (orange, homing)
+   jump   = gravity / platforming
+   aim    = tracking / lock-on
+   space  = spatial pressure (walls, cage, pinch)
+*/
+
+/* tags: used by AI to avoid repeats + counter player style
+   mover  = punishes movement (blue orbs, dense patterns)
+   camper = punishes standing still (orange, homing)
+   jump   = gravity / platforming
+   aim    = tracking / lock-on
+   space  = spatial pressure (walls, cage, pinch)
+*/
+const REG1=[
+  {fn:gBoneRain,        tag:'space',  flavor:['* Bones fall from above.','* Mind the gaps.']},
+  {fn:gBoneWalls,       tag:'space',  flavor:['* Walls close in from the sides.']},
+  {fn:gBlasterRows,     tag:'space',  flavor:['* Something begins to charge...','* Watch the safe row.']},
+  {fn:gColorIntro,      tag:'mover',  flavor:['* Blue is calm. Orange is restless.','* Stand still for blue. Move for orange.']},
+  {fn:gBlueHop,         tag:'jump',   flavor:['* Your heart turns calm and heavy.','* Gravity takes hold. Z to rise.']},
+  {fn:gHomingBlasters,  tag:'camper', flavor:['* It locks onto where you stand.','* Move after the line appears.']},
+  {fn:gBlueStairs,      tag:'jump',   flavor:['* Jump the gaps. Timing is everything.']},
+  {fn:gRingClose,       tag:'space',  flavor:['* The ring closes in.']},
+  {fn:gColorBoneRush,   tag:'mover',  flavor:['* Blue is calm. Orange is restless.']},
+  {fn:gBoneZone,        tag:'space',  flavor:['* Watch the floor.']},
+  {fn:gLaneSwap,        tag:'space',  flavor:['* Horizontal. Vertical. Switch.']},
+  {fn:gAlternator,      tag:'mover',  flavor:['* Stand. Move. Stand. Move.']},
+];
+const REG2=[
+  {fn:gBoneWalls,       tag:'space',  flavor:['* Faster now.']},
+  {fn:gHomingBlasters,  tag:'camper', flavor:['* Locked on. Don\'t stay still.']},
+  {fn:gAimed,           tag:'aim',    flavor:['* It\'s taking aim... watch the line.']},
+  {fn:gBlueStairs,      tag:'jump',   flavor:['* Stairs of bone. Keep hopping.']},
+  {fn:gBlasterX,        tag:'aim',    flavor:['* Twin lances cross like blades.']},
+  {fn:gBlueDrop,        tag:'jump',   flavor:['* Bones rain while gravity holds you.']},
+  {fn:gColorStorm,      tag:'mover',  flavor:['* The calm and the restless collide.']},
+  {fn:gBlueLock,        tag:'jump',   flavor:['* Jump — and dodge the lock.']},
+  {fn:gCrossfire,       tag:'mover',  flavor:['* Fire from every direction.']},
+  {fn:gBlueGauntlet,    tag:'jump',   flavor:['* Heavier this time. Stay sharp.']},
+  {fn:gSpiral,          tag:'space',  flavor:['* The void spirals around you.']},
+  {fn:gRingClose,       tag:'space',  flavor:['* The ring tightens.']},
+  {fn:gBoneCage,        tag:'space',  flavor:['* No corner is safe.']},
+  {fn:gSweepLance,      tag:'aim',    flavor:['* A lance sweeps the void.']},
+  {fn:gMirrorShot,      tag:'camper', flavor:['* It mirrors your position.']},
+  {fn:gBlueBounce,      tag:'jump',   flavor:['* High. Low. Jump. Duck.']},
+  {fn:gPinch,           tag:'space',  flavor:['* The corridor shrinks.']},
+  {fn:gBoneSlider,      tag:'space',  flavor:['* Bones slide the edges.','* Stay in the middle.']},
+  {fn:gBoneZone,        tag:'space',  flavor:['* The floor rejects you.']},
+  {fn:gColorBoneRush,   tag:'mover',  flavor:['* Blue. Orange. Choose carefully.']},
+  {fn:gCircleBlasters,  tag:'aim',    flavor:['* Surrounded.','* Nowhere left to stand.']},
+  {fn:gSlamBones,       tag:'jump',   flavor:['* Down.','* Then the bones rise.']},
+  {fn:gDesperateArray,  tag:'camper', flavor:['* No more holding back.','* This is it.']},
+  // new gameplay patterns
+  {fn:gLaneSwap,        tag:'space',  flavor:['* The safe lane flips.']},
+  {fn:gTrackerGap,      tag:'camper', flavor:['* The gap follows you.','* Don\'t stand still.']},
+  {fn:gSandwich,        tag:'space',  flavor:['* Top and bottom close in.']},
+  {fn:gBoneWeave,       tag:'space',  flavor:['* Weave through the gaps.']},
+  {fn:gAlternator,      tag:'mover',  flavor:['* Blue. Orange. On the beat.']},
+  {fn:gBlueRhythm,      tag:'jump',   flavor:['* Jump. Stay. Jump. Stay.']},
+  {fn:gDoubleLock,      tag:'aim',    flavor:['* One lock. Then another.']},
+  {fn:gGapCross,        tag:'space',  flavor:['* Hold the crossing.']},
+  {fn:gGasterHands,     tag:'aim',    flavor:['* Hands from the void.','* Look outside the box.']},
+  // composite patterns
+  {fn:gWallsAndColor,   tag:'mover',  flavor:['* Safe lane — but obey the color.']},
+  {fn:gRainAndLock,     tag:'aim',    flavor:['* Gaps above. Lock on the side.']},
+  {fn:gSliderSpiral,    tag:'space',  flavor:['* Edges slide. Center spins.']},
+  {fn:gPinchLock,       tag:'aim',    flavor:['* Corridor shrinks. Then the lock.']},
+  {fn:gBlueColorHop,    tag:'jump',   flavor:['* Jump the bones. Read the color.']},
+  {fn:gZoneMirror,      tag:'camper', flavor:['* Floor rejects. Mirror answers.']},
+  {fn:gCrossColor,      tag:'mover',  flavor:['* Crossfire — and the colors.']},
+  {fn:gGapCrossHard,    tag:'space',  flavor:['* One axis. Then the other.']},
+  // blaster-heavy
+  {fn:gBlasterCorners,  tag:'aim',    flavor:['* Four corners. One target.']},
+  {fn:gBlasterWheel,    tag:'aim',    flavor:['* The wheel turns.','* Find the gap between beams.']},
+  {fn:gBlasterSweepGrid,tag:'space',  flavor:['* Horizontal. Vertical. Sweep.']},
+  {fn:gBlasterTripleLock,tag:'aim',   flavor:['* Three locks. No rest.']},
+];
+const REG3=[{fn:gLastStandFinale, tag:'finale', flavor:['* This is everything.','* My LAST STAND too.']}];
+const REG4=[{fn:gGasterFinale, tag:'gaster', flavor:['* SOMETHING ELSE ANSWERS','* * the void answers.']}];
+
+/* Practice mode — same entry can appear under multiple phases on purpose:
+   speed/telegraph tuning genuinely differs by phase (see atkSpd/TG). */
+const ALL_PRACTICE=[
+  ...REG1.map(e=>({...e,phase:1})),
+  ...REG2.map(e=>({...e,phase:2})),
+  ...REG3.map(e=>({...e,phase:3})),
+  ...REG4.map(e=>({...e,phase:4})),
+];
+function prettyName(fn){
+  return (fn.name||'attack').replace(/^g/,'').replace(/([A-Z])/g,' $1').trim();
+}
+
+/* ─── ENEMY COMBOS — sequential multi-act patterns (boss chains attacks) ─── */
+// Each combo: name, tags (for AI), parts as generator functions, flavor
+const BOSS_COMBOS=[
+  // ── Phase-friendly classic chains ──
+  {
+    name:'Bone Barrage',
+    tags:['space','mover'],
+    flavor:['* Barrage.','* One after another.'],
+    parts:[gBoneWalls, gBoneRain, gBoneZone],
+  },
+  {
+    name:'Lock & Load',
+    tags:['aim','camper'],
+    flavor:['* First the lock...','* Then the volley.'],
+    parts:[gHomingBlasters, gAimed, gCrossfire],
+  },
+  {
+    name:'Gravity Gauntlet',
+    tags:['jump'],
+    flavor:['* Stay grounded?','* Then jump.'],
+    parts:[gBlueStairs, gBlueDrop, gBlueHop],
+  },
+  {
+    name:'Color Chaos',
+    tags:['mover'],
+    flavor:['* Blue. Orange.','* No rhythm to hide in.'],
+    parts:[gColorIntro, gAlternator, gColorStorm],
+  },
+  {
+    name:'Pinch Point',
+    tags:['space','aim'],
+    flavor:['* The walls close.','* Nowhere left.'],
+    parts:[gPinch, gPinchLock, gCircleBlasters],
+  },
+  {
+    name:'Mirror Trap',
+    tags:['camper','aim'],
+    flavor:['* You move — it answers.','* Stand still — it finds you.'],
+    parts:[gMirrorShot, gTrackerGap, gHomingBlasters],
+  },
+  {
+    name:'Void Spiral',
+    tags:['space'],
+    flavor:['* Spiral in.','* Ring out.'],
+    parts:[gSpiral, gRingClose, gSliderSpiral],
+  },
+  {
+    name:'Lane Master',
+    tags:['space'],
+    flavor:['* Horizontal.','* Vertical. Switch.'],
+    parts:[gLaneSwap, gGapCross, gGapCrossHard],
+  },
+  {
+    name:'Gaster Protocol',
+    tags:['aim'],
+    flavor:['* Hands of the void.','* Look outside.'],
+    parts:[gDoubleLock, gGasterHands, gBlasterX],
+  },
+  {
+    name:'Hopscotch Hell',
+    tags:['jump','mover'],
+    flavor:['* Jump. Read. Jump.'],
+    parts:[gBlueColorHop, gBlueRhythm, gBlueBounce],
+  },
+  {
+    name:'Sandwich Press',
+    tags:['space'],
+    flavor:['* Top and bottom.','* Then the middle.'],
+    parts:[gSandwich, gBoneWeave, gBoneCage],
+  },
+  {
+    name:'Desperate Chain',
+    tags:['camper','aim','space'],
+    flavor:['* No more games.','* Everything at once.'],
+    parts:[gDesperateArray, gCrossColor, gRainAndLock],
+  },
+  {
+    name:'Blaster Symphony',
+    tags:['aim'],
+    flavor:['* Corners. Wheel. Lock.','* Nowhere is safe.'],
+    parts:[gBlasterCorners, gBlasterWheel, gBlasterTripleLock],
+  },
+  {
+    name:'Grid Sweep',
+    tags:['aim','space'],
+    flavor:['* Horizontal. Vertical.','* Sweep the board.'],
+    parts:[gBlasterSweepGrid, gCircleBlasters, gDoubleLock],
+  },
+  {
+    name:'Color Cross',
+    tags:['mover','space'],
+    flavor:['* Obey the color.','* Cross the gap.'],
+    parts:[gWallsAndColor, gCrossColor, gAlternator],
+  },
+  // ── New chains ──
+  {
+    name:'Opening Lesson',
+    tags:['space','mover'],
+    flavor:['* Learn the rhythm.','* Then keep up.'],
+    parts:[gBoneRain, gBoneWalls, gBlasterRows],
+  },
+  {
+    name:'Calm & Restless',
+    tags:['mover'],
+    flavor:['* Stand. Move.','* Don\'t mix them up.'],
+    parts:[gColorIntro, gColorBoneRush, gAlternator],
+  },
+  {
+    name:'Floor Work',
+    tags:['jump'],
+    flavor:['* Gravity.','* Stairs. Lock.'],
+    parts:[gBlueHop, gBlueStairs, gBlueLock],
+  },
+  {
+    name:'Homing Lesson',
+    tags:['camper','aim'],
+    flavor:['* It sees where you stand.','* Move after the line.'],
+    parts:[gHomingBlasters, gAimed, gMirrorShot],
+  },
+  {
+    name:'Ring Cycle',
+    tags:['space'],
+    flavor:['* Close. Cage. Spiral.'],
+    parts:[gRingClose, gBoneCage, gSpiral],
+  },
+  {
+    name:'Slider Rush',
+    tags:['space'],
+    flavor:['* Edges slide.','* Center denies you.'],
+    parts:[gBoneSlider, gSliderSpiral, gBoneZone],
+  },
+  {
+    name:'Lance & Cage',
+    tags:['aim','space'],
+    flavor:['* A lance.','* Then the walls.'],
+    parts:[gSweepLance, gBoneCage, gPinch],
+  },
+  {
+    name:'Blue Storm',
+    tags:['jump','mover'],
+    flavor:['* Heavy heart.','* Colored rain.'],
+    parts:[gBlueDrop, gBlueGauntlet, gColorStorm],
+  },
+  {
+    name:'Crossfire Drill',
+    tags:['mover','aim'],
+    flavor:['* From every side.','* Then the X.'],
+    parts:[gCrossfire, gBlasterX, gGapCross],
+  },
+  {
+    name:'Zone Control',
+    tags:['space','camper'],
+    flavor:['* Claim the floor.','* Mirror your steps.'],
+    parts:[gBoneZone, gZoneMirror, gTrackerGap],
+  },
+  {
+    name:'Wheel of Void',
+    tags:['aim'],
+    flavor:['* Spin.','* Corner. Sweep.'],
+    parts:[gBlasterWheel, gBlasterCorners, gBlasterSweepGrid],
+  },
+  {
+    name:'Triple Threat',
+    tags:['aim','camper'],
+    flavor:['* Three locks.','* One mistake.'],
+    parts:[gBlasterTripleLock, gDoubleLock, gHomingBlasters],
+  },
+  {
+    name:'Hands of Fate',
+    tags:['aim','space'],
+    flavor:['* Outside the box.','* Inside the fire.'],
+    parts:[gGasterHands, gCircleBlasters, gDesperateArray],
+  },
+  {
+    name:'Weave & Sandwich',
+    tags:['space'],
+    flavor:['* Thread the needle.','* Then the press.'],
+    parts:[gBoneWeave, gSandwich, gLaneSwap],
+  },
+  {
+    name:'Rhythm Hop',
+    tags:['jump'],
+    flavor:['* Bounce.','* Rhythm. Color.'],
+    parts:[gBlueBounce, gBlueRhythm, gBlueColorHop],
+  },
+  {
+    name:'Slam Protocol',
+    tags:['space','mover'],
+    flavor:['* Slam.','* Walls. Rain.'],
+    parts:[gSlamBones, gBoneWalls, gBoneRain],
+  },
+  {
+    name:'Pinch Symphony',
+    tags:['space','aim'],
+    flavor:['* Squeeze.','* Lock. Hands.'],
+    parts:[gPinch, gPinchLock, gGasterHands],
+  },
+  {
+    name:'Color Gauntlet',
+    tags:['mover','jump'],
+    flavor:['* Read the color.','* Jump the rest.'],
+    parts:[gColorBoneRush, gBlueColorHop, gCrossColor],
+  },
+  {
+    name:'Full Court',
+    tags:['space','aim','mover'],
+    flavor:['* Rain.','* Lock. Cross.'],
+    parts:[gRainAndLock, gGapCrossHard, gWallsAndColor],
+  },
+  {
+    name:'Last Geometry',
+    tags:['aim','space'],
+    flavor:['* Geometry of the void.','* Survive the shape.'],
+    parts:[gBlasterX, gSpiral, gBlasterWheel],
+  },
+];
+
+/** Sequential enemy combo runner — acts chain with a short breath between */
+function* gEnemyCombo(combo){
+  const gap=22;
+  for(let i=0;i<combo.parts.length;i++){
+    // soft clear between acts so leftover bullets don't stack unfairly
+    if(i>0){
+      G.previews=[];
+      // fade-out: kill slow bullets near edges only
+      G.bullets=G.bullets.filter(b=>b.life>40 && Math.abs(b.vx)+Math.abs(b.vy)>0.3);
+      yield gap;
+    }
+    G.atk.label = '* '+combo.name+(combo.parts.length>1?'  ('+(i+1)+'/'+combo.parts.length+')':'');
+    const gen=combo.parts[i]();
+    let r=gen.next();
+    while(!r.done){
+      yield r.value||1;
+      r=gen.next();
+    }
+  }
+  yield 12;
+}
+
+function pickBossCombo(){
+  aiUpdateStyle();
+  const style=G.ai.style;
+  const ad=G.ai.adapt||{};
+  const lvl=ad.level||0;
+  const focus=ad.focus||style;
+  const scored=BOSS_COMBOS.map((c,i)=>{
+    let w=1;
+    if(style==='mover' && c.tags.includes('mover')) w+=2.2;
+    if(style==='camper' && (c.tags.includes('camper')||c.tags.includes('aim'))) w+=2.4;
+    if(style==='jumper' && c.tags.includes('jump')) w+=2.2;
+    if(style==='mixed' && c.tags.includes('space')) w+=1.2;
+    // Mahoraga focus stacks
+    if(focus==='mover' && c.tags.includes('mover')) w+=lvl*0.7;
+    if(focus==='camper' && (c.tags.includes('camper')||c.tags.includes('aim'))) w+=lvl*0.7;
+    if(focus==='jumper' && c.tags.includes('jump')) w+=lvl*0.7;
+    if(G.boss.phase>=2 && c.parts.length>=3) w+=0.8;
+    if(lvl>=3 && c.parts.length>=3) w+=1.0;
+    if(G.atk.lastCombo===c.name) w*=0.2;
+    return {c,w:Math.max(0.08,w)};
+  });
+  let sum=0; scored.forEach(s=>sum+=s.w);
+  let r=Math.random()*sum;
+  for(const s of scored){ r-=s.w; if(r<=0) return s.c; }
+  return scored[scored.length-1].c;
+}
+
+function aiUpdateStyle(){
+  const a=G.ai;
+  const total=a.move+a.still;
+  if(total<60){a.style='unknown';return;}
+  const moveRatio=a.move/total;
+  let style;
+  if(moveRatio>0.62) style='mover';
+  else if(moveRatio<0.38) style='camper';
+  else style='mixed';
+  // vertical bias for jump preference
+  const vert=a.top+a.bot;
+  if(vert>50 && a.bot/vert>0.62) style = style==='camper'?'camper':'jumper';
+  a.style=style;
+  // side preference
+  a.sideBias = (a.left>a.right+30)?'left':(a.right>a.left+30)?'right':'center';
+}
+
+/** Mahoraga tick: after a clean survival, adapt harder against that style */
+function aiOnSurvive(){
+  const a=G.ai;
+  aiUpdateStyle();
+  const st=a.style==='unknown'?'mixed':a.style;
+  a.dodges[st]=(a.dodges[st]||0)+1;
+  const ad=a.adapt;
+  ad.against[st]=(ad.against[st]||0)+1;
+  // side adaptation
+  if(a.sideBias==='left') ad.against.left=(ad.against.left||0)+1;
+  if(a.sideBias==='right') ad.against.right=(ad.against.right||0)+1;
+
+  // Find strongest habit
+  let best='mixed', bestN=0;
+  for(const k of ['mover','camper','jumper','mixed']){
+    if((ad.against[k]||0)>bestN){ bestN=ad.against[k]; best=k; }
+  }
+  ad.focus=best;
+
+  // Thresholds: 2, 4, 6, 9, 12 → level up
+  const thresholds=[2,4,6,9,12];
+  const newLevel=thresholds.filter(th=>bestN>=th).length;
+  if(newLevel>ad.level){
+    ad.level=newLevel;
+    ad.flash=48;
+    ad.wheel += 72; // spin the wheel
+    triggerGlitch(0.9+ad.level*0.25, 12+ad.level*4);
+    AUD.beep(80+ad.level*30, 0.25, 'sawtooth', 0.18, 50);
+    AUD.beep(160+ad.level*40, 0.15, 'sine', 0.12);
+    // Announce adaptation (not every tick spam)
+    if(G.atk.turn - ad.lastAnnounce >= 2){
+      ad.lastAnnounce=G.atk.turn;
+      const lines={
+        mover:['* * karma tracks the running.','* * you can\'t outrun judgment.'],
+        camper:['* * standing still stacks sin.','* * i see you waiting to strike.'],
+        jumper:['* * always near the dust.','* * the floor remembers.'],
+        mixed:['* * pattern logged.','* * another timeline, same hands.'],
+      };
+      // store pending taunt for next attack label
+      G.ai.pendingTaunt=(lines[best]||lines.mixed)[Math.min(ad.level-1,1)];
+    }
+  }
+}
+
+/** Record what kind of attack actually hit the player */
+function aiOnHit(tag){
+  const a=G.ai;
+  const ad=a.adapt;
+  // successful hit with a counter reinforces that adaptation
+  if(tag==='mover'||tag==='space') ad.against.mover=(ad.against.mover||0)+0.5;
+  if(tag==='camper'||tag==='aim') ad.against.camper=(ad.against.camper||0)+0.5;
+  if(tag==='jump') ad.against.jumper=(ad.against.jumper||0)+0.5;
+}
+
+function aiPick(pool){
+  aiUpdateStyle();
+  const a=G.ai;
+  const style=a.style;
+  const ad=a.adapt;
+  const lvl=ad.level||0;
+  const focus=ad.focus||style;
+  const adaptBonus=1.0 + lvl*0.45;
+  const recent=a.recentFns||[];
+  const weights={};
+  pool.forEach((p,i)=>{
+    let w=1.0;
+    const t=p.tag;
+    const fname=(p.fn&&p.fn.name)||'';
+    // Base counter by current style (milder so specific patterns still surface)
+    if(style==='mover'){
+      if(t==='mover'||t==='space') w+=1.4;
+      if(t==='camper') w-=0.3;
+    }else if(style==='camper'){
+      if(t==='camper'||t==='aim') w+=1.6;
+      if(t==='jump') w+=0.3;
+    }else if(style==='jumper'){
+      if(t==='jump') w+=1.5;
+      if(t==='space') w+=0.7;
+    }else if(style==='mixed'){
+      if(t==='aim'||t==='space') w+=0.8;
+    }
+    // Mahoraga focus
+    if(focus==='mover' && (t==='mover'||t==='space')) w+=adaptBonus;
+    if(focus==='camper' && (t==='camper'||t==='aim')) w+=adaptBonus;
+    if(focus==='jumper' && (t==='jump'||t==='space')) w+=adaptBonus;
+    if(focus==='mixed' && (t==='aim'||t==='space'||t==='mover')) w+=adaptBonus*0.6;
+
+    // Hit history
+    if(a.hits.move>a.hits.still+2 && t==='camper') w+=0.7;
+    if(a.hits.still>a.hits.move+2 && t==='mover') w+=0.7;
+    if(a.hits.blast>3 && t==='aim') w+=0.5;
+    if(a.hits.bone>3 && t==='space') w+=0.5;
+    if(a.hits.blue>3 && t==='jump') w+=0.6;
+
+    // KEY FIX: punish recently-used *specific* attacks, boost unseen ones
+    // (tag-only anti-repeat was drowning 40+ patterns into the same 6)
+    if(fname && recent.includes(fname)){
+      const idx=recent.lastIndexOf(fname);
+      const age=recent.length-1-idx; // 0 = last used
+      w*=(age===0?0.05:age<3?0.15:0.35);
+    }else if(fname){
+      w+=1.8; // fresh pattern bonus
+    }
+    // Soft tag anti-repeat (don't hard-lock a whole category)
+    if(a.lastTags.includes(t)) w*=0.55;
+    if(G.atk.lastTag===t) w*=0.4;
+
+    if(G.boss.phase>=2 && (t==='jump'||t==='aim'||t==='space')) w+=0.5;
+    if(G.boss.phase>=2 && t==='mover') w+=0.3;
+
+    weights[i]=Math.max(0.03,w);
+  });
+  let sum=0; for(const k in weights) sum+=weights[k];
+  let r=Math.random()*sum;
+  for(let i=0;i<pool.length;i++){
+    r-=weights[i];
+    if(r<=0) return pool[i];
+  }
+  return pool[pool.length-1];
+}
+
+function rememberAttack(fn){
+  if(!fn) return;
+  const name=fn.name||String(fn);
+  const a=G.ai;
+  a.recentFns=a.recentFns||[];
+  a.recentFns.push(name);
+  if(a.recentFns.length>14) a.recentFns.shift();
+}
+
+/** Side bias helper for generators that can prefer a direction */
+function aiPreferLeft(){
+  const a=G.ai;
+  if(a.sideBias==='left') return Math.random()<0.72;
+  if(a.sideBias==='right') return Math.random()<0.28;
+  return Math.random()<0.5;
+}
+
+function pickGenSet(){
+  G.atk.turn = (G.atk.turn||0) + 1;
+  if(G.boss.phase>=4) return [REG4[0]];
+  if(G.boss.phase>=3) return [REG3[0]];
+
+  function finish(pick, extra){
+    G.atk.lastTag=pick.tag;
+    G.atk.isCombo=!!pick._combo;
+    if(pick.fn && !pick._combo) rememberAttack(pick.fn);
+    if(pick._comboParts) pick._comboParts.forEach(fn=>rememberAttack(fn));
+    G.ai.lastTags=(G.ai.lastTags||[]).concat(pick.tag).slice(-5);
+    const out=[{fn:pick.fn, tag:pick.tag, flavor:pick.flavor}];
+    if(extra) out.push(extra);
+    return out;
+  }
+
+  function asCombo(combo, maxParts){
+    const parts = maxParts ? combo.parts.slice(0, maxParts) : combo.parts;
+    const c = maxParts ? {...combo, parts} : combo;
+    G.atk.lastCombo=c.name;
+    return {
+      fn:()=>gEnemyCombo(c), tag:c.tags[0]||'space', flavor:c.flavor,
+      _combo:true, _comboParts:c.parts
+    };
+  }
+
+  // ═══════════ PHASE 1 ═══════════
+  if(G.boss.phase===1){
+    const teach = [0,1,2,3,4, 5,6,7];
+    if(G.atk.turn<=teach.length){
+      const p=REG1[teach[G.atk.turn-1]];
+      return finish({fn:p.fn, tag:p.tag, flavor:p.flavor});
+    }
+    // After teaching: rising combo rate (2-part early, full later)
+    const cChance = G.atk.turn<=10 ? 0.32 : G.atk.turn<=14 ? 0.42 : 0.50;
+    if(Math.random()<cChance){
+      const combo=pickBossCombo();
+      const maxP = G.atk.turn<=12 ? 2 : 3;
+      const entry=asCombo(combo, maxP);
+      return finish(entry);
+    }
+    const pool = G.atk.turn>=9
+      ? REG1.concat(REG2.filter(p=>
+          p.fn===gAimed||p.fn===gBlasterCorners||p.fn===gLaneSwap||
+          p.fn===gSandwich||p.fn===gBlasterWheel||p.fn===gGapCross||
+          p.fn===gBlueDrop||p.fn===gMirrorShot))
+      : REG1;
+    const pick=aiPick(pool);
+    return finish({fn:pick.fn, tag:pick.tag, flavor:pick.flavor});
+  }
+
+  // ═══════════ PHASE 2 ═══════════
+  if(G.atk.turn<=2){
+    // brief opener, then combos dominate
+    const openPool=[
+      REG2[0], REG2[1], REG2[3],
+      REG2.find(p=>p.fn===gBlasterCorners)||REG2[4],
+      REG2.find(p=>p.fn===gWallsAndColor)||REG2[2],
+    ];
+    const p=openPool[(G.atk.turn-1) % openPool.length];
+    return finish({fn:p.fn, tag:p.tag, flavor:p.flavor});
+  }
+
+  // High combo density in phase 2 — this is where chains shine
+  const comboChance = G.atk.turn<=5 ? 0.45 : G.atk.turn<=9 ? 0.58 : 0.68;
+  if(Math.random()<comboChance){
+    const combo=pickBossCombo();
+    const entry=asCombo(combo, null);
+    const extra=(!combo.tags.includes('jump') && Math.random()<0.35)
+      ? {fn:gEdgePressure, tag:'space', flavor:['']} : null;
+    return finish(entry, extra);
+  }
+
+  // Singles still exist for variety
+  let pick;
+  const spotlight = REG2.filter(p=>
+    p.fn===gWallsAndColor||p.fn===gRainAndLock||p.fn===gSliderSpiral||
+    p.fn===gPinchLock||p.fn===gBlueColorHop||p.fn===gZoneMirror||
+    p.fn===gCrossColor||p.fn===gGapCrossHard||p.fn===gDesperateArray||
+    p.fn===gGasterHands||p.fn===gBlasterCorners||p.fn===gBlasterWheel||
+    p.fn===gBlasterSweepGrid||p.fn===gBlasterTripleLock||p.fn===gCircleBlasters||
+    p.fn===gDoubleLock||p.fn===gTrackerGap||p.fn===gBoneWeave||p.fn===gSandwich||
+    p.fn===gGapCross||p.fn===gBlueRhythm||p.fn===gAlternator
+  );
+  const fresh = REG2.filter(p=>!(G.ai.recentFns||[]).includes(p.fn.name));
+  if(Math.random()<0.45 && spotlight.length) pick = aiPick(spotlight);
+  else if(fresh.length>=6 && Math.random()<0.5) pick = aiPick(fresh);
+  else pick = aiPick(REG2);
+
+  let flavor=pick.flavor;
+  if(G.ai.style==='mover' && pick.tag==='mover' && Math.random()<0.45)
+    flavor=['* You never stop moving.','* Fine — keep running.'];
+  else if(G.ai.style==='camper' && pick.tag==='camper' && Math.random()<0.45)
+    flavor=["* Standing still won't save you.",'* I see you waiting.'];
+  else if(G.ai.style==='jumper' && pick.tag==='jump' && Math.random()<0.45)
+    flavor=['* Always on the floor...','* Then jump.'];
+
+  const adaptLvl=(G.ai.adapt&&G.ai.adapt.level)||0;
+  const layerP=Math.min(0.75, 0.35+adaptLvl*0.08);
+  const extra=(pick.tag!=='jump' && G.atk.turn>3 && Math.random()<layerP)
+    ? {fn:gEdgePressure, tag:'space', flavor:['']} : null;
+  return finish({fn:pick.fn, tag:pick.tag, flavor}, extra);
+}
+
+
+function startDlg(lines,onDone){
+  G.state='dialogue';
+  G.dlg={lines,idx:0,ch:0,tick:0,done:false};
+  G.afterDlg=onDone;
+}
+function playerTurn(){
+  G.state='playerTurn';
+  G.menu={sel:0,sub:'main',aSel:0};
+  G.previews=[];
+  G.heart.x=G.box.x+G.box.w/2; G.heart.y=G.box.y+G.box.h/2; G.heart.mode='red';
+  G.heart.mvx=0; G.heart.mvy=0;
+  const chance=G.boss.phase>=3?0.28:G.boss.phase===2?0.14:0.04;
+  G.menuBone=(Math.random()<chance)?{active:true,idx:ri(0,3),timer:0,life:70}:{active:false};
+  // Phase 3+: corrupt UI; phase 4 almost always
+  if(G.boss.phase>=4){
+    G.menuCorrupt={idx: ri(0,3)};
+  }else if(G.boss.phase>=3){
+    G.menuCorrupt={idx: Math.random()<0.7 ? (Math.random()<0.5?1:2) : ri(0,3)};
+  }else{
+    G.menuCorrupt={idx:-1};
+  }
+}
+function bossAttack(){
+  G.state='bossAttack';
+  G.bullets=[]; G.blasters=[]; G.previews=[];
+  const h=G.heart;
+  h.mode='red'; h.vy=0; h.mvx=0; h.mvy=0; h.grounded=true; h.coyote=0; h.jumpBuf=99; h.jumpHeld=false;
+  h.moveStreak=0; h.stillStreak=0;
+  h.x=G.box.x+G.box.w/2; h.y=G.box.y+G.box.h/2;
+  // grace at start so first spawn never feels unfair
+  h.iframes=Math.max(h.iframes, 18);
+
+  // BUGFIX: gLastStandFinale (Phase 3) needs ~1708 frames to fully play but
+  // only got a 960-frame budget per turn (~44% of content, i.e. everything
+  // past the halfway point, was structurally unreachable). gGasterFinale
+  // (Phase 4) needs ~1247 frames against a 1140 budget (~9% unreachable,
+  // compounded further since the gasterWaves loop below used to call
+  // bossAttack() again each wave, which restarted it from scratch too).
+  // Root cause both places: pickGenSet() always handed back a BRAND NEW
+  // generator instead of resuming. Fix: keep the same instance alive in
+  // G.atk.finaleWrapper and resume it across turns/waves.
+  if(G.boss.phase>=3){
+    if(!G.atk.finaleWrapper || !G.atk.finaleWrapper.gen){
+      const picks0=pickGenSet();
+      G.atk.finaleWrapper={gen:picks0[0].fn(),delay:0,tick:0};
+      advGenObj(G.atk.finaleWrapper);
+      G.atk.finaleSeg=0;
+      G.atk._finaleFlavor=picks0[0].flavor;
+    }
+    // Play the authored finale to completion without interleaving mid-script.
+    // Interleave only AFTER the generator is exhausted (post-finale pressure).
+    if(G.atk.finaleDone){
+      const combo=pickBossCombo();
+      const maxP = G.boss.phase>=4 ? 3 : 2;
+      const short={...combo, parts:combo.parts.slice(0,maxP)};
+      G.atk.gens=[{gen:gEnemyCombo(short), delay:0, tick:0}];
+      G.atk.timer=0;
+      G.atk.isCombo=true;
+      G.atk.lastCombo=short.name;
+      G.atk.lastTag=short.tags[0]||'space';
+      G.atk.label='* '+short.name;
+      short.parts.forEach(fn=>rememberAttack(fn));
+      G.atk.gens.forEach(advGenObj);
+      return;
+    }
+    G.atk.finaleSeg++;
+    G.atk.gens=[G.atk.finaleWrapper];
+    G.atk.timer=0;
+    G.atk.isCombo=false;
+    // keep a single continuous timer across resume segments so maxT isn't a soft cut
+    // (timer resets here only for label fade; hard end uses gen completion)
+    const fl=G.atk._finaleFlavor||[''];
+    G.atk.label=G.atk.finaleSeg<=1?fl[0]:(fl[1]||'* ...');
+    return;
+  }
+
+  const picks=pickGenSet();
+  G.atk.gens=picks.map(p=>({gen:p.fn(),delay:0,tick:0}));
+  G.atk.timer=0;
+  const fl=picks[0].flavor;
+  G.atk.label=G.ai.pendingTaunt||((fl&&fl.length)?fl[ri(0,fl.length-1)]:'');
+  G.ai.pendingTaunt=null;
+  G.atk.gens.forEach(advGenObj);
+}
+function advGenObj(g){
+  if(!g.gen)return;
+  const r=g.gen.next();
+  if(r.done){g.gen=null;g.delay=Infinity;}
+  else{g.delay=r.value;g.tick=0;}
+}
+
+/* ═══════════════════════════════════════════
+   PRACTICE MODE — drill one attack on loop.
+   Reuses the exact same generator + movement + collision code as real
+   combat (uBossAtk), so what you drill here is 1:1 what you'll face live.
+═══════════════════════════════════════════ */
+function enterPracticeRun(idx){
+  G.practiceIdx=idx; G.practice=true; G.practiceHits=0;
+  G.boss.phase=ALL_PRACTICE[idx].phase;
+  G.boxRot=0; G.uiBroken=false;
+  G.state='practiceRun';
+  AUD.playMusic(AUD.musicForPhase(G.boss.phase),{loop:true,fade:0.8});
+  practiceRestart();
+}
+function practiceRestart(){
+  const entry=ALL_PRACTICE[G.practiceIdx];
+  G.bullets=[]; G.blasters=[]; G.previews=[];
+  G.atk.gens=[{gen:entry.fn(),delay:0,tick:0}];
+  G.atk.timer=0;
+  G.atk.label=(entry.flavor&&entry.flavor[0])||'';
+  G.atk.gens.forEach(advGenObj);
+  const h=G.heart, box=G.box;
+  h.mode='red'; h.vy=0; h.mvx=0; h.mvy=0; h.grounded=true; h.coyote=0; h.jumpBuf=99; h.jumpHeld=false;
+  h.moveStreak=0; h.stillStreak=0;
+  h.x=box.x+box.w/2; h.y=box.y+box.h/2; h.hp=h.maxHp; h.kr=0; h.iframes=0;
+}
+function uPracticeSelect(){
+  const n=ALL_PRACTICE.length;
+  if(JP.has('ArrowUp')){  G.practiceSelIdx=(G.practiceSelIdx-1+n)%n; AUD.beep(440,0.04,'square',0.1);}
+  if(JP.has('ArrowDown')){G.practiceSelIdx=(G.practiceSelIdx+1)%n; AUD.beep(440,0.04,'square',0.1);}
+  if(BAK()){ AUD.onTitle(); G.state='title'; return; }
+  if(OK()){ AUD.beep(660,0.06,'square',0.14); enterPracticeRun(G.practiceSelIdx); }
+}
+function uPracticeRun(){
+  if(BAK()){
+    G.practice=false; G.bullets=[]; G.blasters=[]; G.previews=[];
+    G.boxRot=0; G.uiBroken=false;
+    G.state='practiceSelect';
+    return;
+  }
+  uBossAtk();
+}
+
+function hitBoss(dmg,great){
+  if(dmg>0){
+    // Gaster hand blocks (LB "Taking the Bullet")
+    if(G.gasterBlock){
+      dmg=Math.max(1, Math.floor(dmg*0.25));
+      great=false;
+      G.gasterBlock=false;
+      dmgNum('HAND',320,90,'#cc88ff');
+    }
+    G.boss.hp=Math.max(0,G.boss.hp-dmg);
+    G.boss.shake=great?20:14; G.flash=great?0.26:0.18;
+    if(great){G.freeze=4; triggerGlitch(1.1, 16);}
+    else triggerGlitch(0.4, 7);
+    dmgNum('-'+dmg,320,106,great?'#ffff00':'#ff4444');
+    hitFX(320,126,great?'#ffee66':'#ff8888',great);
+    AUD.beep(dmg>=130?1040:dmg>=70?820:560,0.08,'square',great?0.23:0.18);
+    if(great)AUD.beep(75,0.15,'sine',0.15);
+  }
+  if(G.boss.phase===1&&G.boss.hp>0&&G.boss.hp<=G.boss.maxHp*0.55){
+    G.boss.phase=2; G.meter.spd=3.8; G.atk.turn=0;
+    // Anti-frustration (documented Last Breath convention): full HP + items
+    // restored on every phase change, so difficulty comes from that phase's
+    // patterns, not leftover attrition. Was missing at all 3 transitions.
+    G.heart.hp=G.heart.maxHp; G.heart.kr=0; G.items=4;
+    triggerGlitch(1.6, 28);
+    AUD.beep(220,0.4,'sawtooth',0.22,90);
+    AUD.onPhase(2);
+    aiUpdateStyle();
+    const adapt=
+      G.ai.style==='mover'?['* ...you keep running.','* i can work with that.']:
+      G.ai.style==='camper'?['* ...you wait. watch.','* predictable.']:
+      G.ai.style==='jumper'?['* always near the floor.','* interesting.']:
+      ['* gh... ugh...','* not bad.'];
+    startDlg([...adapt, ...DLG.PHASE2.slice(2)],playerTurn); return;
+  }
+  if(G.boss.phase===2&&G.boss.hp>0&&G.boss.hp<=G.boss.maxHp*0.18){
+    G.boss.phase=3; G.meter.spd=4.5; G.atk.turn=0;
+    G.heart.hp=G.heart.maxHp; G.heart.kr=0; G.items=4;
+    G.atk.finaleWrapper=null; G.atk.finaleSeg=0; G.atk.finaleDone=false;
+    triggerGlitch(2.2, 40);
+    AUD.beep(180,0.5,'sawtooth',0.2,70);
+    AUD.onPhase(3);
+    aiUpdateStyle();
+    const adapt=
+      G.ai.style==='mover'?['* still running?','* then don\'t stop.']:
+      G.ai.style==='camper'?['* still waiting for an opening?','* there isn\'t one.']:
+      ['* ...!','* heheh...'];
+    startDlg([...adapt, ...DLG.PHASE3.slice(2)],playerTurn); return;
+  }
+  // Phase 4 — a second, deeper presence intervenes when the entity would fall
+  if(G.boss.phase===3&&G.boss.hp<=0){
+    G.boss.hp=Math.floor(G.boss.maxHp*0.22);
+    G.boss.dHp=G.boss.hp;
+    G.boss.phase=4; G.meter.spd=5.0; G.atk.turn=0;
+    G.heart.hp=G.heart.maxHp; G.heart.kr=0; G.items=4;
+    G.atk.finaleWrapper=null; G.atk.finaleSeg=0; G.atk.finaleDone=false;
+    G.menuCorrupt={idx:ri(0,3)};
+    triggerGlitch(3.0, 55);
+    AUD.beep(50,0.7,'sawtooth',0.25,35);
+    AUD.beep(90,0.5,'sine',0.18,40);
+    AUD.onPhase(4);
+    G.uiBroken=true; G.gasterWaves=0; G.boxRot=0;
+    startDlg([
+      '* ...',
+      '* something else is\n  listening.',
+      '* * W.D. GASTER',
+      '* * frequencies. timelines.\n  every reset, noted.',
+      '* * "so this is the one\n  who will not stop."',
+      '* * "then neither will we."',
+      '* * [the buttons shatter.]',
+      '* * judgment continues.',
+    ],bossAttack); // no player turn — survival only (LB phase 3 style)
+    return;
+  }
+  if(G.boss.hp<=0){playerTurn();return;}
+  bossAttack();
+}
+function hitPlayer(dmg, opts){
+  const h=G.heart;
+  const krOnly = opts && opts.krOnly;
+  if(!krOnly && h.iframes>0)return;
+
+  if(!krOnly){
+    if(h.moving) G.ai.hits.move++; else G.ai.hits.still++;
+    if(h.mode==='blue') G.ai.hits.blue++;
+    if(G.atk.lastTag==='space'||G.atk.lastTag==='jump') G.ai.hits.bone++;
+    if(G.atk.lastTag==='aim'||G.atk.lastTag==='camper') G.ai.hits.blast++;
+    aiOnHit(G.atk.lastTag);
+  }
+
+  if(krOnly){
+    const add=Math.max(1, Math.floor(dmg));
+    h.kr=Math.min(32, h.kr+add);
+    if(h.iframes<6) h.iframes=6;
+    dmgNum('KR',h.x,h.y-12,'#cc66ff');
+    AUD.beep(180,0.04,'sine',0.08);
+    return;
+  }
+
+  // Phase-scaled KR: phase 1 more readable HP chunk, phase 3 more residual pressure
+  const ph=G.boss.phase;
+  const directRatio=ph===1?0.45:ph===2?0.35:ph===3?0.28:0.22;
+  const direct=Math.max(1, Math.floor(dmg*directRatio));
+  const karma=Math.max(1, Math.floor(dmg*(1-directRatio)));
+  h.hp=Math.max(0, h.hp-direct);
+  h.kr=Math.min(ph===1?28:ph===2?36:ph===3?44:52, h.kr+karma);
+  // iframes: exit one cluster, not tank a full wave
+  h.iframes = ph===1?40:ph===2?32:ph===3?28:24;
+  G.flash=0.22;
+  if(dmg>=10)G.freeze=3;
+  triggerGlitch(dmg>=12?1.0:0.6, dmg>=12?14:8);
+  hitFX(h.x,h.y,'#ff2222',dmg>=12);
+  dmgNum('-'+direct,h.x,h.y-15,'#ff4444');
+  if(karma>0) dmgNum('+'+karma+' KR',h.x+14,h.y-28,'#cc66ff');
+  AUD.beep(110,0.15,'sawtooth',0.22,50);
+  if(dmg>=12)AUD.beep(70,0.2,'sine',0.18);
+  if(G.practice){
+    G.practiceHits++;
+    if(h.hp<=0){h.hp=h.maxHp; h.kr=0;}
+    return;
+  }
+  if(h.hp<=0)startDlg(DLG.OVER,()=>{AUD.onGameOver();G.state='gameOver';G.frame=0;});
+}
+
+/* ═══════════════════════════════════════════
+   UPDATE
+═══════════════════════════════════════════ */
+function update(){
+  G.frame++;
+  G.boss.dHp=lerp(G.boss.dHp,G.boss.hp,0.09);
+  G.flash=Math.max(0,G.flash-0.02);
+  if(G.ai.adapt&&G.ai.adapt.flash>0) G.ai.adapt.flash--;
+  if(G.heart.squashT>0)G.heart.squashT--;
+  if(G.boss.shake>0){G.boss.shake--;G.sx=(Math.random()-.5)*5;G.sy=(Math.random()-.5)*5;}
+  else{G.sx=0;G.sy=0;}
+
+  // KR drain — phase-scaled (p1 forgiving, p3 pressure)
+  const krEvery=G.boss.phase===1?20:G.boss.phase===2?15:G.boss.phase===3?11:9;
+  if(G.heart.kr>0 && G.frame%krEvery===0 && G.heart.hp>1){
+    G.heart.hp--;
+    G.heart.kr--;
+    if(G.heart.kr>0 && G.frame%(krEvery*2)===0) AUD.beep(90,0.03,'sine',0.05);
+    if(G.heart.hp<=0) startDlg(DLG.OVER,()=>{AUD.onGameOver();G.state='gameOver';G.frame=0;});
+  }else if(G.heart.kr>0 && G.heart.hp<=1){
+    if(G.frame%18===0) G.heart.kr=Math.max(0,G.heart.kr-1);
+  }
+
+  // glitch decay + ambient corruption in late phases
+  if(G.glitch.t>0){
+    G.glitch.t--;
+    if(G.glitch.t<=0){G.glitch.power=0;G.glitch.rgb=0;G.glitch.slices=[];}
+    else{
+      G.glitch.power*=0.92;
+      G.glitch.rgb*=0.88;
+      // reshuffle slices while active
+      if(G.frame%3===0){
+        G.glitch.slices.forEach(s=>{s.dx=rnd(-16,16)*G.glitch.power;s.y=ri(0,H-12);});
+      }
+    }
+  }
+  // phase 2 mild, phase 3 frequent ambient glitch
+  if(G.boss.phase===2 && Math.random()<0.008) triggerGlitch(0.45, 6);
+  if(G.boss.phase===3 && Math.random()<0.035) triggerGlitch(0.7+Math.random()*0.6, 8+ri(0,6));
+  if(G.boss.phase===3 && Math.random()<0.012) triggerGlitch(1.3, 14);
+
+  G.particles.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=0.04;p.vx*=0.96;p.life--;});
+  G.particles=G.particles.filter(p=>p.life>0);
+  G.nums.forEach(n=>{n.y+=n.vy;n.vy*=0.95;n.life--;});
+  G.nums=G.nums.filter(n=>n.life>0);
+  G.previews.forEach(p=>p.life--);
+  G.previews=G.previews.filter(p=>p.life>0);
+
+  switch(G.state){
+    case'title':         uTitle();          break;
+    case'dialogue':      uDlg();            break;
+    case'playerTurn':    uMenu();           break;
+    case'fightMeter':    uMeter();          break;
+    case'bossAttack':    uBossAtk();        break;
+    case'practiceSelect':uPracticeSelect(); break;
+    case'practiceRun':   uPracticeRun();    break;
+    case'gameOver':      uGameOver();       break;
+  }
+  JP.clear();
+}
+function uTitle(){
+  G.fadeIn=Math.min(1,G.fadeIn+0.018);
+  if(G.modeSel==null) G.modeSel = suggestMobile?1:0;
+
+  // Switch mode highlight
+  if(JP.has('ArrowLeft')){ G.modeSel=0; AUD.beep(400,0.04,'square',0.08); }
+  if(JP.has('ArrowRight')){ G.modeSel=1; AUD.beep(400,0.04,'square',0.08); }
+  // Stick flick also switches
+  if(touchJoy){
+    const r=cv.getBoundingClientRect();
+    const scale=W/Math.max(1,r.width);
+    const dx=(touchJoy.cx-touchJoy.ax)*scale;
+    if(dx<-28) G.modeSel=0;
+    if(dx>28) G.modeSel=1;
+  }
+
+  if((JP.has('c')||JP.has('C'))&&G.fadeIn>0.7){
+    setControlMode(G.modeSel===1?'mobile':'pc');
+    G.state='practiceSelect'; G.practiceSelIdx=0;
+    return;
+  }
+  if(OK()&&G.fadeIn>0.7){
+    setControlMode(G.modeSel===1?'mobile':'pc');
+    const fade=G.fadeIn;
+    const msel=G.modeSel;
+    G=mkState();
+    G.state='title'; G.fadeIn=fade; G.modeSel=msel;
+    AUD.onBattleStart();
+    startDlg(DLG.INTRO,playerTurn);
+  }
+}
+function uDlg(){
+  G.dlg.tick++;
+  const line=G.dlg.lines[G.dlg.idx]||'';
+  if(G.dlg.tick%2===0&&G.dlg.ch<line.length)G.dlg.ch++;
+  if(G.dlg.ch>=line.length)G.dlg.done=true;
+  if(OK()){
+    if(!G.dlg.done){G.dlg.ch=line.length;G.dlg.done=true;}
+    else{
+      G.dlg.idx++;G.dlg.ch=0;G.dlg.done=false;G.dlg.tick=0;
+      if(G.dlg.idx>=G.dlg.lines.length&&G.afterDlg){G.afterDlg();G.afterDlg=null;}
+    }
+  }
+}
+function uMenu(){
+  const m=G.menu;
+  if(G.menuBone.active){
+    G.menuBone.timer++;
+    if(G.menuBone.timer>=G.menuBone.life)G.menuBone.active=false;
+  }
+  if(m.sub==='main'){
+    if(JP.has('ArrowLeft')){m.sel=Math.max(0,m.sel-1);AUD.beep(440,0.04,'square',0.1);}
+    if(JP.has('ArrowRight')){m.sel=Math.min(3,m.sel+1);AUD.beep(440,0.04,'square',0.1);}
+    if(OK()){
+      // Phase 4 UI broken: only FIGHT works; ACT/ITEM/MERCY are dead
+      if(G.uiBroken){
+        const tx=40+m.sel*140+70;
+        if(m.sel!==0){
+          hitFX(tx,440,'#cc00ff'); dmgNum('BROKEN',tx,420,'#aa66ff');
+          AUD.beep(70,0.15,'sawtooth',0.18);
+          triggerGlitch(0.8, 10);
+          return;
+        }
+        // FIGHT — Gaster hand may block (Taking the Bullet)
+        AUD.beep(660,0.06,'square',0.14);
+        if(Math.random()<0.4){
+          // hand intercepts: reduced damage path via fight meter but flag
+          G.gasterBlock=true;
+          dmgNum('BLOCKED',320,200,'#cc88ff');
+          AUD.beep(120,0.2,'sine',0.15);
+          triggerGlitch(1.2, 14);
+        }else G.gasterBlock=false;
+        G.state='fightMeter';G.meter.x=0;G.meter.dir=1;
+        return;
+      }
+      if(G.menuBone.active&&m.sel===G.menuBone.idx){
+        G.heart.hp=Math.max(0,G.heart.hp-4);
+        const tx=40+m.sel*140+70;
+        hitFX(tx,440,'#ffaa00'); dmgNum('-4',tx,420,'#ffaa00');
+        AUD.beep(140,0.15,'sawtooth',0.2);
+        G.menuBone.active=false;
+        if(G.heart.hp<=0){startDlg(DLG.OVER,()=>{AUD.onGameOver();G.state='gameOver';G.frame=0;});return;}
+      }
+      // Phase 3 corrupted button — selecting it hurts and may block the action
+      if(G.menuCorrupt.idx===m.sel){
+        const tx=40+m.sel*140+70;
+        hitPlayer(8);
+        hitFX(tx,440,'#cc00ff'); dmgNum('LOCKED',tx,420,'#cc66ff');
+        AUD.beep(90,0.2,'sawtooth',0.2);
+        triggerGlitch(1.0, 12);
+        // 50%: still allow action (fought through), 50%: counter-attack only
+        if(Math.random()<0.5){
+          startDlg(['* [the option is corrupted.]','* * something pushes back.'],bossAttack);
+          return;
+        }
+        // otherwise fall through and execute, but already took KR hit
+      }
+      AUD.beep(660,0.06,'square',0.14);
+      if(m.sel===0){G.state='fightMeter';G.meter.x=0;G.meter.dir=1;}
+      else if(m.sel===1){m.sub='act';m.aSel=0;}
+      else if(m.sel===2){
+        if(G.items>0){
+          G.items--;
+          const heal=ri(28,48);
+          G.heart.hp=Math.min(G.heart.maxHp,G.heart.hp+heal);
+          // healing also clears some KR
+          G.heart.kr=Math.max(0, G.heart.kr-Math.floor(heal*0.4));
+          dmgNum('+'+heal+' HP',G.heart.x,G.heart.y-15,'#00ff88');
+          AUD.beep(660,0.1,'sine',0.15,880);
+        }
+        bossAttack();
+      }else{
+        G.boss.hp<=0
+          ?startDlg(DLG.WIN,()=>{AUD.onWin();G.state='win';G.frame=0;})
+          :startDlg(DLG.MFAIL,bossAttack);
+      }
+    }
+  }else{
+    if(JP.has('ArrowUp')){  m.aSel=Math.max(0,m.aSel-1); AUD.beep(440,0.04,'square',0.1);}
+    if(JP.has('ArrowDown')){m.aSel=Math.min(2,m.aSel+1); AUD.beep(440,0.04,'square',0.1);}
+    if(BAK())m.sub='main';
+    if(OK()){
+      AUD.beep(660,0.06,'square',0.14);
+      if(m.aSel===1){
+        G.actMem.plead++;
+        if(G.actMem.plead===2&&!G.actMem.soft){ // easier to unlock
+          G.actMem.soft=true; G.mods.telegraphBonus=14;
+          startDlg(['* ...','* fine. FINE.','* i\'ll go easier on\n  the warnings.','* happy now?'],bossAttack);
+          return;
+        }
+      }else if(m.aSel===2){
+        G.actMem.stare++;
+        if(G.actMem.stare===2&&!G.actMem.boon){
+          G.actMem.boon=true; G.items+=2;
+          startDlg(['* ...','* you really won\'t\n  look away, huh.','* ...take these.\n  don\'t ask why.'],bossAttack);
+          return;
+        }
+      }
+      startDlg(actLines(m.aSel),bossAttack);
+    }
+  }
+}
+function uMeter(){
+  G.meter.x+=G.meter.spd*G.meter.dir;
+  if(G.meter.x>=200){G.meter.x=200;G.meter.dir=-1;}
+  if(G.meter.x<=0)  {G.meter.x=0;  G.meter.dir= 1;}
+  if(OK()){
+    AUD.beep(300,0.05,'triangle',0.12);
+    const p=G.meter.x/200;
+    let dmg=0,label='MISS',great=false;
+    if(p>0.88||p<0.12){dmg=ri(130,185);label='GREAT!';great=true;}
+    else if(p>0.68||p<0.32){dmg=ri(70,115);label='GOOD!';}
+    // BUGFIX: was `p>0.48||p<0.52`, a tautology (true for every possible p).
+    // Verified empirically: 0/2001 sampled positions ever scored MISS.
+    // Real band now matches the dark center gap drawn in drawMeter().
+    else if(p<0.45||p>0.55){dmg=ri(30,60);label='OK';}
+    const col=great?'#ffff00':label==='GOOD!'?'#ffffff':label==='OK'?'#aaaaaa':'#666';
+    dmgNum(label,320,200,col);
+    hitBoss(dmg,great);
+  }
+}
+function uBossAtk(){
+  const a=G.atk, h=G.heart, box=G.box;
+  const Input=computeInput();
+  a.timer++;
+  a.gens.forEach(g=>{if(g.gen){g.tick++; if(g.tick>=g.delay)advGenObj(g);}});
+
+  if(h.mode==='blue'){
+    const ph=G.boss.phase;
+    const maxHS=ph===1?2.7:ph===2?3.0:3.3;
+    // Snappier ground control, air still floaty
+    h.mvx=lerp(h.mvx,Input.x*maxHS, h.grounded ? 0.55 : 0.28);
+    h.x+=h.mvx;
+    const cx=clamp(box.x+h.r,box.x+box.w-h.r,h.x);
+    if(Math.abs(cx-h.x)>0.05)bump(cx,h.y);
+    h.x=cx;
+
+    h.coyote=h.grounded?0:h.coyote+1;
+    h.jumpBuf=JUMP()?0:h.jumpBuf+1;
+    // Asymmetric gravity (Last Breath feel): heavier fall / early release
+    const gravity=(h.vy>0||!JHELD())?0.55:0.34;
+    h.vy=Math.min(9.5,h.vy+gravity);
+    // Cleaner jump-cut on release
+    if(h.jumpHeld&&!JHELD()&&h.vy<-2.5){h.vy=-2.0;h.jumpHeld=false;}
+    if((h.grounded||h.coyote<=8)&&h.jumpBuf<=8&&!h.jumpHeld){
+      h.vy=-7.0; h.grounded=false; h.jumpHeld=true; h.coyote=99; h.jumpBuf=99;
+      AUD.beep(520,0.045,'triangle',0.08);
+      for(let i=0;i<4;i++) ptcl(h.x+rnd(-4,4),h.y+h.r,rnd(-1.2,1.2),rnd(-0.5,0.2),'#88aaff',12,2);
+    }
+    h.y+=h.vy;
+    const floorY=box.y+box.h-h.r-2, ceilY=box.y+h.r;
+    if(h.y>=floorY){
+      if(h.vy>2.5)bump(h.x,h.y);
+      h.y=floorY; h.vy=0; h.grounded=true; h.jumpHeld=false;
+    }else{
+      h.grounded=false;
+      if(h.y<=ceilY){h.y=ceilY; if(h.vy<0)h.vy=0;}
+    }
+    // Platform inertia: standing on a horizontal bone transfers its vx (conveyor feel)
+    if(h.vy>=0){
+      for(const b of G.bullets){
+        if(b.type!=='boneH') continue;
+        const top=b.y-5;
+        const onTop=Math.abs((h.y+h.r)-top)<7 && Math.abs(h.x-b.x)<b.r+h.r+2;
+        if(onTop){
+          h.y=top-h.r;
+          h.vy=0; h.grounded=true; h.jumpHeld=false; h.coyote=0;
+          h.x+=b.vx; // ride the bone
+          const cx2=clamp(box.x+h.r,box.x+box.w-h.r,h.x);
+          if(Math.abs(cx2-h.x)>0.05)bump(cx2,h.y);
+          h.x=cx2;
+          break;
+        }
+      }
+    }
+  }else{
+    const ph=G.boss.phase;
+    const maxSpd=ph===1?2.95:ph===2?3.25:3.5;
+    // Higher accel = tighter bullet-hell control (less "ice skating")
+    const accel=0.55;
+    h.mvx=lerp(h.mvx,Input.x*maxSpd,accel);
+    h.mvy=lerp(h.mvy,Input.y*maxSpd,accel);
+    // Soft stop when no input — helps orange/blue reads
+    if(Math.abs(Input.x)<0.05) h.mvx*=0.82;
+    if(Math.abs(Input.y)<0.05) h.mvy*=0.82;
+    h.x+=h.mvx; h.y+=h.mvy;
+    const cx=clamp(box.x+h.r,box.x+box.w-h.r,h.x);
+    const cy=clamp(box.y+h.r,box.y+box.h-h.r,h.y);
+    if(Math.abs(cx-h.x)>0.05||Math.abs(cy-h.y)>0.05)bump(cx,cy);
+    h.x=cx; h.y=cy;
+  }
+  // Moving threshold for color rules — velocity based, not input jitter
+  const spdNow=Math.hypot(h.mvx||0, h.mvy||0, h.mode==='blue'?Math.abs(h.vy)*0.35:0);
+  h.moving=spdNow>0.42||(h.mode==='blue'&&!h.grounded);
+
+  // AI: sample real displacement over ~45 frames (anti-spam vibration)
+  const ai=G.ai;
+  ai.posHist.push({x:h.x,y:h.y});
+  if(ai.posHist.length>45) ai.posHist.shift();
+  if(ai.posHist.length>=45){
+    const old=ai.posHist[0];
+    const dist=Math.hypot(h.x-old.x, h.y-old.y);
+    // if total travel < 20px in ~0.75s → camping even if input jitters
+    if(dist>=20) ai.move++; else ai.still++;
+  }else{
+    if(h.moving) ai.move++; else ai.still++;
+  }
+  const bx=G.box.x+G.box.w/2, by=G.box.y+G.box.h/2;
+  if(h.y<by-12) ai.top++; else if(h.y>by+12) ai.bot++;
+  if(h.x<bx-12) ai.left++; else if(h.x>bx+12) ai.right++;
+
+  G.bullets.forEach(b=>{b.x+=b.vx;b.y+=b.vy;b.life--;});
+  G.bullets=G.bullets.filter(b=>
+    b.life>0&&b.x>box.x-65&&b.x<box.x+box.w+65&&b.y>box.y-65&&b.y<box.y+box.h+65);
+
+  G.blasters.forEach(b=>{
+    b.t++;
+    if(b.state==='charge'&&b.t>=b.chargeT){
+      b.state='fire'; b.t=0;
+      // Impact weight: screen shake + brief freeze + audio
+      G.boss.shake=Math.max(G.boss.shake,10);
+      G.sx=rnd(-6,6); G.sy=rnd(-5,5);
+      if(G.freeze<2) G.freeze=2;
+      AUD.beep(150,0.12,'sawtooth',0.22);
+      AUD.beep(80,0.08,'sine',0.12);
+    }else if(b.state==='fire'&&b.t>=b.fireT){
+      // Lingering heat zone — KR only if you walk back in
+      b.state='linger'; b.t=0; b.lingerT=b.lingerT||18;
+    }
+  });
+  G.blasters=G.blasters.filter(b=>!(b.state==='linger'&&b.t>=(b.lingerT||18)));
+
+  if(h.iframes<=0){
+    let hit=false;
+    // Fixed 6×6 center hitbox (grazing) — half-extent = 3
+    const HR=3;
+    const GRAZE=10; // outer ring for near-miss feedback
+    const dmgOrb = G.boss.phase===1 ? 9 : G.boss.phase===2 ? 13 : G.boss.phase===3 ? 16 : 18;
+    const dmgBlast = G.boss.phase===1 ? 11 : G.boss.phase===2 ? 15 : G.boss.phase===3 ? 18 : 20;
+    for(const b of G.bullets){
+      let geo, near;
+      if(b.type==='orb'){
+        geo=Math.abs(h.x-b.x)<b.r+HR && Math.abs(h.y-b.y)<b.r+HR;
+        near=!geo&&Math.abs(h.x-b.x)<b.r+GRAZE && Math.abs(h.y-b.y)<b.r+GRAZE;
+      }else if(b.type==='boneH'){
+        geo=Math.abs(h.x-b.x)<b.r+HR && Math.abs(h.y-b.y)<4+HR;
+        near=!geo&&Math.abs(h.x-b.x)<b.r+GRAZE && Math.abs(h.y-b.y)<4+GRAZE;
+      }else{
+        geo=Math.abs(h.x-b.x)<4+HR && Math.abs(h.y-b.y)<b.r+HR;
+        near=!geo&&Math.abs(h.x-b.x)<4+GRAZE && Math.abs(h.y-b.y)<b.r+GRAZE;
+      }
+      if(near){
+        if(Math.random()<0.14) ptcl(h.x+rnd(-3,3),h.y+rnd(-3,3),rnd(-.5,.5),rnd(-.8,.2),'#ffeebb',10,1.5);
+      }
+      if(!geo)continue;
+      let hurts=true;
+      if(b.rule==='blue')hurts=h.moving;
+      else if(b.rule==='orange')hurts=!h.moving;
+      if(hurts){hitPlayer(dmgOrb);hit=true;break;}
+    }
+    if(!hit){
+      for(const bl of G.blasters){
+        if(bl.state!=='fire'&&bl.state!=='linger')continue;
+        const ex=bl.x+Math.cos(bl.angle)*bl.len, ey=bl.y+Math.sin(bl.angle)*bl.len;
+        if(bl.state==='fire'){
+          const fade=bl.t/bl.fireT;
+          const thickNow=bl.thick*(fade<0.15?1.35:fade>0.7?1-(fade-0.7)/0.3*0.55:1);
+          if(distToSeg(h.x,h.y,bl.x,bl.y,ex,ey)<thickNow/2+HR){
+            hitPlayer(dmgBlast); break;
+          }
+        }else{
+          const thickNow=bl.thick*0.55;
+          if(distToSeg(h.x,h.y,bl.x,bl.y,ex,ey)<thickNow/2+HR){
+            hitPlayer(3,{krOnly:true});
+          }
+        }
+      }
+    }
+  }
+  if(h.iframes>0)h.iframes--;
+
+  if(G.state==='bossAttack'){
+    const allDone=a.gens.every(g=>!g.gen);
+    const activeFire=G.blasters.some(b=>b.state==='fire'||b.state==='charge');
+    const fieldBusy=G.bullets.length>4 || activeFire;
+    // Never soft-cut multi-act scripts (finale OR enemy combos showing 1/3, 2/3…)
+    const finaleLive = G.boss.phase>=3 && G.atk.finaleWrapper && G.atk.finaleWrapper.gen
+      && a.gens.length===1 && a.gens[0]===G.atk.finaleWrapper;
+    const comboLive = !!G.atk.isCombo && !allDone;
+    const scriptLive = finaleLive || comboLive;
+    const maxT=G.boss.phase===1?280
+      :G.boss.phase===2?340
+      :G.boss.phase===3?2800:3200;
+    // Combos with 3 long parts easily exceed 500–700 frames; give them room
+    const safetyCap = finaleLive ? 8000 : comboLive ? 2400 : (maxT+40);
+    const shouldEnd = scriptLive
+      ? ((allDone && !fieldBusy && a.timer>=40) || a.timer>=safetyCap)
+      : ((allDone && !fieldBusy && a.timer>=50) || (allDone && a.timer>=110) || a.timer>=safetyCap);
+    if(shouldEnd){
+      if(G.boss.phase>=3 && G.atk.finaleWrapper && !G.atk.finaleWrapper.gen){
+        G.atk.finaleDone=true;
+      }
+      if(G.heart.hp>0) aiOnSurvive();
+      G.bullets=[];G.blasters=[];G.previews=[]; h.mode='red';
+      // If finale was somehow safety-capped mid-script, resume immediately (no menu cut)
+      if(G.boss.phase>=3 && G.atk.finaleWrapper && G.atk.finaleWrapper.gen){
+        bossAttack();
+        return;
+      }
+      if(G.boss.phase>=4 && G.boss.hp>0){
+        G.gasterWaves=(G.gasterWaves||0)+1;
+        if((G.atk.finaleWrapper && G.atk.finaleWrapper.gen) || G.gasterWaves<4){
+          G.boxRot=G.gasterWaves%2===1?[0,90,180,270][ri(0,3)]:0;
+          triggerGlitch(1.4, 18);
+          bossAttack();
+          return;
+        }
+        G.boxRot=0;
+        G.uiBroken=true;
+        startDlg([
+          '* * the vessel cracks...',
+          '* * judgment wavers.',
+          '* * one opening. take it.',
+        ],playerTurn);
+        return;
+      }
+      playerTurn();
+    }
+  }else if(G.state==='practiceRun'){
+    // Practice mode: no forced cutoff, no combos/waves/AI — just let the
+    // drilled pattern play out fully, then loop it.
+    const allDone=a.gens.every(g=>!g.gen);
+    if(allDone && a.timer>=60){
+      G.bullets=[];G.blasters=[]; h.mode='red';
+      practiceRestart();
+    }
+  }
+}
+function uGameOver(){
+  if(OK()&&G.frame>90){
+    G=mkState();
+    AUD.onBattleStart();
+    startDlg(DLG.INTRO,playerTurn);
+  }
+}
+
+/* ═══════════════════════════════════════════
+   DRAW
+═══════════════════════════════════════════ */
+function draw(){
+  drawAmbient();
+  ctx.save();
+  ctx.translate(G.sx,G.sy);
+
+  switch(G.state){
+    case'title':          drawTitle();drawMobileHUD();                                                         break;
+    case'dialogue':       drawUI();drawDlgBox();drawDlgText();drawHeart();drawMobileHUD();                     break;
+    case'playerTurn':     drawUI();drawDlgBox();drawMenu();drawHeart();drawMobileHUD();                        break;
+    case'fightMeter':     drawUI();drawDlgBox();drawMeter();drawHeart();drawMobileHUD();                       break;
+    case'bossAttack':     drawUI();drawBoxRotHint();drawPreviews();drawBullets();drawBlasters();drawHeart();drawTouchJoystick();drawAtkExtras();drawAtkLabel(); break;
+    case'practiceSelect': drawPracticeSelect();drawMobileHUD();                                                break;
+    case'practiceRun':    drawPracticeBattle();drawBoxRotHint();drawPreviews();drawBullets();drawBlasters();drawHeart();drawTouchJoystick();drawAtkExtras(); break;
+    case'gameOver':       drawUI();drawGameOver();drawMobileHUD();                                             break;
+    case'win':        drawWin();                                                                           break;
+  }
+
+  drawParticles();
+  drawNums();
+  if(G.flash>0){ctx.fillStyle=`rgba(255,255,255,${G.flash})`;ctx.fillRect(-G.sx,-G.sy,W,H);}
+  ctx.restore();
+  drawGlitchOverlay();
+}
+
+function drawGlitchOverlay(){
+  const g=G.glitch;
+  if(g.t<=0 && G.boss.phase<2) return;
+  const p = g.t>0 ? Math.min(1, g.power) : (G.boss.phase===3 ? 0.12 : 0.04);
+
+  // chromatic aberration bars (RGB split simulation)
+  if(g.rgb>0.15 || (G.boss.phase===3 && Math.random()<0.08)){
+    const off = (g.rgb>0.15 ? g.rgb : 0.35) * 6;
+    ctx.globalCompositeOperation='screen';
+    ctx.globalAlpha=0.12+p*0.18;
+    ctx.fillStyle='#ff0044';
+    ctx.fillRect(off, 0, W, H);
+    ctx.fillStyle='#00e5ff';
+    ctx.fillRect(-off, 0, W, H);
+    ctx.globalCompositeOperation='source-over';
+    ctx.globalAlpha=1;
+  }
+
+  // horizontal tear slices
+  if(g.slices && g.slices.length){
+    g.slices.forEach(s=>{
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, s.y, W, s.h);
+      ctx.clip();
+      // shift content illusion: solid noise bar + offset fill
+      ctx.globalAlpha=0.35+p*0.4;
+      ctx.fillStyle=Math.random()<0.5?'#ff2266':'#44eeff';
+      ctx.fillRect(s.dx, s.y, W, s.h);
+      ctx.globalAlpha=0.15+p*0.2;
+      ctx.fillStyle='#fff';
+      for(let i=0;i<8;i++){
+        ctx.fillRect(s.dx + ri(0,W), s.y, ri(2,40), s.h);
+      }
+      ctx.restore();
+    });
+  }
+
+  // scanlines (always mild in p3, stronger during glitch)
+  if(G.boss.phase>=2 || g.t>0){
+    ctx.globalAlpha = G.boss.phase===3 ? 0.06+p*0.08 : 0.03+p*0.05;
+    ctx.fillStyle='#000';
+    for(let y=0;y<H;y+=3){
+      ctx.fillRect(0, y, W, 1);
+    }
+    ctx.globalAlpha=1;
+  }
+
+  // random noise blocks in phase 3
+  if(G.boss.phase===3 && (g.t>0 || Math.random()<0.15)){
+    ctx.globalAlpha=0.1+p*0.25;
+    for(let i=0;i<(g.t>0?12:4);i++){
+      const nx=ri(0,W), ny=ri(0,H), nw=ri(8,60), nh=ri(2,12);
+      ctx.fillStyle=Math.random()<0.5?'#ff3366':'#ffffff';
+      ctx.fillRect(nx, ny, nw, nh);
+    }
+    ctx.globalAlpha=1;
+  }
+
+  // vignette pulse on hard glitch
+  if(g.power>0.8){
+    const vg=ctx.createRadialGradient(W/2,H/2,80,W/2,H/2,380);
+    vg.addColorStop(0,'rgba(0,0,0,0)');
+    vg.addColorStop(1,`rgba(40,0,10,${0.25*g.power})`);
+    ctx.fillStyle=vg; ctx.fillRect(0,0,W,H);
+  }
+}
+
+function drawAmbient(){
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#05040c'); g.addColorStop(0.6,'#000'); g.addColorStop(1,'#020103');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  let s=777;
+  for(let i=0;i<24;i++){
+    s=(s*1664525+1013904223)&0x7fffffff; const bx=(s>>>0)%W;
+    s=(s*1664525+1013904223)&0x7fffffff; const by=(s>>>0)%H;
+    const yy=(by+G.frame*0.15+i*53)%H;
+    ctx.globalAlpha=0.12+0.18*Math.abs(Math.sin(G.frame*0.02+i));
+    ctx.fillStyle=G.boss.phase===3?'#ff5577':'#7799ff';
+    ctx.fillRect(bx,yy,1.3,1.3);
+  }
+  ctx.globalAlpha=1;
+  const vg=ctx.createRadialGradient(W/2,H/2,140,W/2,H/2,420);
+  vg.addColorStop(0,'rgba(0,0,0,0)'); vg.addColorStop(1,'rgba(0,0,0,0.55)');
+  ctx.fillStyle=vg; ctx.fillRect(0,0,W,H);
+}
+
+function drawTitle(){
+  let s=12345;
+  for(let i=0;i<80;i++){
+    s=(s*1664525+1013904223)&0x7fffffff; const x=(s>>>0)%W;
+    s=(s*1664525+1013904223)&0x7fffffff; const y=(s>>>0)%H;
+    s=(s*1664525+1013904223)&0x7fffffff;
+    const tw=0.35+0.65*Math.abs(Math.sin(G.frame*0.03+(s&0xff)/16));
+    ctx.globalAlpha=G.fadeIn*tw;
+    ctx.fillStyle='#fff'; ctx.fillRect(x,y,1.5,1.5);
+  }
+  ctx.globalAlpha=G.fadeIn;
+  ctx.shadowColor='#fff'; ctx.shadowBlur=30;
+  ctx.fillStyle='#fff'; ctx.font='bold 64px "Courier New"'; ctx.textAlign='center';
+  ctx.fillText('LAST STAND',W/2,150);
+  ctx.shadowBlur=0;
+  ctx.fillStyle='#444'; ctx.font='14px "Courier New"';
+  ctx.fillText('a boss fight · original characters',W/2,184);
+  ctx.fillStyle='#555'; ctx.font='12px "Courier New"';
+  ctx.fillText('Learn the patterns. Plead & Stare for advantages.',W/2,206);
+
+  // ── Control mode picker ──
+  if(G.fadeIn>0.55){
+    const sel = G.modeSel!=null ? G.modeSel : (suggestMobile?1:0); // 0=PC 1=Mobile
+    ctx.fillStyle='#888'; ctx.font='13px "Courier New"';
+    ctx.fillText('CONTROL MODE',W/2,248);
+
+    // PC card
+    const pcOn = sel===0;
+    ctx.globalAlpha=0.9;
+    ctx.fillStyle=pcOn?'#1a1a00':'#111';
+    ctx.fillRect(110,262,180,70);
+    ctx.strokeStyle=pcOn?'#ffe066':'#555';
+    ctx.lineWidth=pcOn?3:1.5;
+    ctx.strokeRect(110,262,180,70);
+    ctx.fillStyle=pcOn?'#ffe066':'#aaa';
+    ctx.font='bold 18px "Courier New"';
+    ctx.fillText('PC',200,292);
+    ctx.font='11px "Courier New"';
+    ctx.fillStyle=pcOn?'#ccc':'#666';
+    ctx.fillText('Keyboard',200,314);
+
+    // Mobile card
+    const mobOn = sel===1;
+    ctx.fillStyle=mobOn?'#001a1a':'#111';
+    ctx.fillRect(350,262,180,70);
+    ctx.strokeStyle=mobOn?'#66ffe0':'#555';
+    ctx.lineWidth=mobOn?3:1.5;
+    ctx.strokeRect(350,262,180,70);
+    ctx.fillStyle=mobOn?'#66ffe0':'#aaa';
+    ctx.font='bold 18px "Courier New"';
+    ctx.fillText('MOBILE',440,292);
+    ctx.font='11px "Courier New"';
+    ctx.fillStyle=mobOn?'#ccc':'#666';
+    ctx.fillText('Touch controls',440,314);
+    ctx.globalAlpha=1;
+
+    ctx.fillStyle='#555'; ctx.font='12px "Courier New"';
+    ctx.fillText(useMobileUI()
+      ? '← → or stick to switch · A / Z to confirm'
+      : '← → to switch · Z to confirm · C practice', W/2, 352);
+
+    if(Math.floor(G.frame/28)%2===0){
+      ctx.fillStyle='#ffff00'; ctx.font='18px "Courier New"';
+      ctx.fillText(useMobileUI()?'[ TAP A TO START ]':'[ PRESS Z TO START ]', W/2, 384);
+    }
+    if(controlMode){
+      ctx.fillStyle='#446644'; ctx.font='11px "Courier New"';
+      ctx.fillText('Saved: '+controlMode.toUpperCase()+'  (change anytime here)', W/2, 410);
+    }
+  }
+  ctx.globalAlpha=G.fadeIn*0.12;
+  drawBossShape(W/2,430,true);
+  ctx.globalAlpha=1;
+}
+
+function drawPracticeSelect(){
+  ctx.fillStyle='#fff'; ctx.font='bold 24px "Courier New"'; ctx.textAlign='center';
+  ctx.fillText('PRACTICE MODE',W/2,42);
+  ctx.fillStyle='#666'; ctx.font='11px "Courier New"';
+  ctx.fillText('pick an attack to drill on loop — hits don\'t end the session',W/2,62);
+
+  const n=ALL_PRACTICE.length, rows=13, rowH=26, top=88;
+  let start=Math.max(0, Math.min(Math.max(0,n-rows), G.practiceSelIdx-Math.floor(rows/2)));
+  const visible=Math.min(rows,n);
+  for(let i=0;i<visible;i++){
+    const idx=start+i;
+    const e=ALL_PRACTICE[idx];
+    const sel=idx===G.practiceSelIdx;
+    const y=top+i*rowH;
+    ctx.textAlign='left'; ctx.font='14px "Courier New"';
+    ctx.fillStyle=sel?'#ffff00':'#ccc';
+    ctx.fillText((sel?'* ':'  ')+'[P'+e.phase+'] '+prettyName(e.fn), 96, y);
+    ctx.textAlign='right'; ctx.font='11px "Courier New"';
+    ctx.fillStyle=sel?'#ffcc66':'#555';
+    ctx.fillText(e.tag, 552, y);
+  }
+  if(start>0){ ctx.textAlign='center'; ctx.fillStyle='#666'; ctx.font='12px "Courier New"'; ctx.fillText('▲',W/2,top-14); }
+  if(start+visible<n){ ctx.textAlign='center'; ctx.fillStyle='#666'; ctx.font='12px "Courier New"'; ctx.fillText('▼',W/2,top+visible*rowH+6); }
+
+  ctx.textAlign='center'; ctx.fillStyle='#888'; ctx.font='13px "Courier New"';
+  ctx.fillText(useMobileUI()?'[A] drill this attack     [B] back':'[Z] drill this attack     [X] back to title',W/2,452);
+}
+
+function drawPracticeBattle(){
+  const entry=ALL_PRACTICE[G.practiceIdx];
+  ctx.fillStyle='#fff'; ctx.font='14px "Courier New"'; ctx.textAlign='left';
+  ctx.fillText('PRACTICE — '+(entry?prettyName(entry.fn):'')+'  [Phase '+G.boss.phase+']',40,30);
+  ctx.textAlign='right';
+  ctx.fillText('Hits: '+G.practiceHits+(useMobileUI()?'  [B] back':'  [X] back'),600,30);
+
+  drawBossShape(W/2,116);
+
+  const box=G.box;
+  ctx.fillStyle='#000'; ctx.fillRect(box.x,box.y,box.w,box.h);
+  ctx.strokeStyle='#fff'; ctx.lineWidth=3;
+  ctx.strokeRect(box.x-3,box.y-3,box.w+6,box.h+6);
+
+  ctx.fillStyle='#fff'; ctx.font='14px "Courier New"'; ctx.textAlign='left';
+  ctx.fillText('HP',80,394);
+  hpBar(108,382,200,16,G.heart.hp/G.heart.maxHp,'#ffff00','#333300');
+  ctx.fillStyle='#ffff00';
+  ctx.fillText(Math.max(0,Math.round(G.heart.hp))+' / '+G.heart.maxHp,318,396);
+}
+
+
+/* Mahoraga adaptation wheel — spins as the boss learns your habits */
+function drawAdaptWheel(cx, cy){
+  const ad=G.ai&&G.ai.adapt;
+  if(!ad || ad.level<=0) return;
+  const lvl=ad.level;
+  const ang=(ad.wheel||0)*Math.PI/180 + G.frame*0.01;
+  const flash=ad.flash>0;
+  const r=16+lvl*1.5;
+  ctx.save();
+  ctx.translate(cx, cy);
+  // glow on tick
+  if(flash){
+    ctx.globalAlpha=0.35+0.25*Math.sin(G.frame*0.5);
+    ctx.fillStyle='#ffcc66';
+    ctx.beginPath(); ctx.arc(0,0,r+10,0,Math.PI*2); ctx.fill();
+    ctx.globalAlpha=1;
+  }
+  // wheel body
+  ctx.strokeStyle=flash?'#ffeebb':'#ccaa44';
+  ctx.lineWidth=2.5;
+  ctx.beginPath(); ctx.arc(0,0,r,0,Math.PI*2); ctx.stroke();
+  // spokes (8)
+  ctx.lineWidth=1.5;
+  for(let i=0;i<8;i++){
+    const a=ang+i*(Math.PI/4);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a)*4, Math.sin(a)*4);
+    ctx.lineTo(Math.cos(a)*r, Math.sin(a)*r);
+    ctx.stroke();
+  }
+  // center eye
+  ctx.fillStyle=flash?'#fff':'#aa8833';
+  ctx.beginPath(); ctx.arc(0,0,4,0,Math.PI*2); ctx.fill();
+  // level pips
+  ctx.fillStyle='#ffee88';
+  ctx.font='10px "Courier New"'; ctx.textAlign='center';
+  ctx.fillText('×'+lvl, 0, r+12);
+  if(ad.focus && lvl>=1){
+    ctx.fillStyle='#aaa';
+    ctx.font='9px "Courier New"';
+    const f={mover:'RUN',camper:'STILL',jumper:'JUMP',mixed:'MIX'}[ad.focus]||'';
+    ctx.fillText(f, 0, r+22);
+  }
+  ctx.restore();
+}
+
+function drawUI(){
+  hpBar(40,10,560,18,G.boss.dHp/G.boss.maxHp,'#ff2222','#330000');
+  const gx = (G.glitch.t>0 && G.boss.phase>=2) ? rnd(-3,3)*G.glitch.power : (G.boss.phase===3 && Math.random()<0.08 ? rnd(-2,2) : 0);
+  ctx.fillStyle='#fff'; ctx.font='14px "Courier New"'; ctx.textAlign='left';
+  // corrupted name — phase 4 reveals a second presence beneath the first
+  let name=G.boss.phase>=4
+    ? 'THE OTHER ONE  LV ???'
+    : '???  LV ???'+(G.boss.phase===2?'+':G.boss.phase===3?'++':'');
+  if(G.boss.phase>=3 && Math.random()<0.14){
+    const chars='?█▓░#@*X';
+    name=name.split('').map(c=>Math.random()<0.3?chars[ri(0,chars.length-1)]:c).join('');
+  }
+  if(gx){ctx.fillStyle='#ff2266'; ctx.fillText(name,40+gx,45); ctx.fillStyle='#22eeff'; ctx.fillText(name,40-gx,45);}
+  ctx.fillStyle=G.boss.phase>=4?'#cc88ff':'#fff'; ctx.fillText(name,40,45);
+  ctx.textAlign='right';
+  ctx.fillText(Math.max(0,Math.round(G.boss.hp))+' HP',600,45);
+
+  drawBossShape(W/2,116);
+  drawAdaptWheel(W/2+78, 72);
+
+  const box=G.box;
+  ctx.fillStyle='#000'; ctx.fillRect(box.x,box.y,box.w,box.h);
+  // box border glitches in phase 3+
+  ctx.strokeStyle=G.boss.phase>=3 && Math.random()<0.12 ? (G.boss.phase>=4?'#aa66ff':'#ff4466') : '#fff';
+  ctx.lineWidth=3;
+  const boxOff = G.glitch.t>0 ? rnd(-2,2)*G.glitch.power : 0;
+  ctx.strokeRect(box.x-3+boxOff,box.y-3,box.w+6,box.h+6);
+
+  ctx.fillStyle='#fff'; ctx.font='14px "Courier New"'; ctx.textAlign='left';
+  ctx.fillText('HP',80,394);
+  // HP bar with KR (purple residual) overlay
+  const hpw=200, hph=16, hpx=108, hpy=382;
+  const hpRatio=G.heart.hp/G.heart.maxHp;
+  const krRatio=Math.min(1-hpRatio, G.heart.kr/G.heart.maxHp);
+  ctx.fillStyle='#111'; ctx.fillRect(hpx,hpy,hpw,hph);
+  ctx.fillStyle='#333300'; ctx.fillRect(hpx+1,hpy+1,hpw-2,hph-2);
+  const hpW=Math.max(0,hpRatio*(hpw-2));
+  ctx.fillStyle='#ffff00'; ctx.fillRect(hpx+1,hpy+1,hpW,hph-2);
+  if(G.heart.kr>0){
+    ctx.fillStyle='#cc00ff';
+    ctx.fillRect(hpx+1+hpW, hpy+1, Math.max(0,krRatio*(hpw-2)), hph-2);
+  }
+  ctx.strokeStyle='#fff'; ctx.lineWidth=1; ctx.strokeRect(hpx,hpy,hpw,hph);
+  ctx.fillStyle='#ffff00';
+  ctx.fillText(Math.max(0,G.heart.hp)+' / '+G.heart.maxHp,318,396);
+  if(G.heart.kr>0){
+    ctx.fillStyle='#cc66ff'; ctx.font='12px "Courier New"';
+    ctx.fillText('KR '+G.heart.kr, 400, 396);
+  }
+}
+
+function hpBar(x,y,w,h,ratio,fill,bg){
+  ctx.fillStyle='#111'; ctx.fillRect(x,y,w,h);
+  ctx.fillStyle=bg;     ctx.fillRect(x+1,y+1,w-2,h-2);
+  ctx.fillStyle=fill;   ctx.fillRect(x+1,y+1,Math.max(0,ratio*(w-2)),h-2);
+  ctx.strokeStyle='#fff'; ctx.lineWidth=1; ctx.strokeRect(x,y,w,h);
+}
+
+function drawBossShape(bx,by,silhouette=false){
+  const t=G.frame;
+  const bob=Math.sin(t*0.05)*3;
+  const shk=G.boss.shake>0?(Math.random()-.5)*4:0;
+  const hardG = G.glitch.t>0 && G.glitch.power>0.5;
+  const glitch=(G.boss.phase===3&&Math.random()<0.18)||hardG?(Math.random()-.5)*(hardG?22:14):0;
+  const x=bx+shk+glitch, y=by+bob+shk*0.5;
+  const p2=G.boss.phase===2, p3=G.boss.phase===3;
+
+  // RGB ghost copies (chromatic boss glitch)
+  if((p3||hardG) && !silhouette){
+    const goff = hardG ? 6+G.glitch.power*4 : 3;
+    ctx.globalAlpha=0.22;
+    ctx.fillStyle='#ff0048';
+    ctx.beginPath(); ctx.arc(x-goff,y-20,38,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#00e8ff';
+    ctx.beginPath(); ctx.arc(x+goff,y-20,38,0,Math.PI*2); ctx.fill();
+    ctx.globalAlpha=1;
+  }
+
+  if(silhouette){
+    ctx.fillStyle='#222';
+    ctx.beginPath(); ctx.arc(x,y-22,42,0,Math.PI*2); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x-52,y+50); ctx.lineTo(x-64,y+102);
+    ctx.lineTo(x+64,y+102); ctx.lineTo(x+52,y+50); ctx.closePath(); ctx.fill();
+    return;
+  }
+  if(p2||p3){
+    const aura=0.14+Math.sin(t*0.11)*0.07;
+    ctx.fillStyle=p3?`rgba(255,40,40,${aura+(hardG?0.1:0)})`:`rgba(180,0,240,${aura})`;
+    ctx.beginPath(); ctx.ellipse(x,y+14,80,90,0,0,Math.PI*2); ctx.fill();
+  }
+  ctx.fillStyle=p3?'#220006':p2?'#170020':'#0d0d0d';
+  ctx.beginPath();
+  ctx.moveTo(x-46,y+52); ctx.lineTo(x-60,y+92);
+  ctx.lineTo(x+60,y+92); ctx.lineTo(x+46,y+52);
+  ctx.bezierCurveTo(x+46,y-8,x-46,y-8,x-46,y+52);
+  ctx.closePath(); ctx.fill();
+
+  // cracked face overlay in phase 3
+  if(p3){
+    ctx.strokeStyle='rgba(255,80,80,0.35)';
+    ctx.lineWidth=1.5;
+    ctx.beginPath();
+    ctx.moveTo(x-8,y-38); ctx.lineTo(x-2,y-18); ctx.lineTo(x+6,y-28);
+    ctx.moveTo(x+10,y-10); ctx.lineTo(x+18,y-22);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle='#070707';
+  ctx.beginPath(); ctx.arc(x,y-20,38,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#020202';
+  ctx.beginPath(); ctx.arc(x+7,y-13,28,0,Math.PI*2); ctx.fill();
+
+  const ec=p3?'#ff2222':p2?'#ee22ee':'#ffffff';
+  ctx.shadowColor=ec; ctx.shadowBlur=hardG?24:16; ctx.fillStyle=ec;
+  const blink=Math.sin(t*0.079)>0.92?0.22:1;
+  // occasional one-eye glitch (Last Breath toothless/crack vibe)
+  const oneEye = p3 && Math.random()<0.04;
+  if(!oneEye){
+    ctx.beginPath(); ctx.ellipse(x-14,y-20,6,7*blink,0,0,Math.PI*2); ctx.fill();
+  }
+  ctx.beginPath(); ctx.ellipse(x+14,y-20,6,7*blink,0,0,Math.PI*2); ctx.fill();
+  ctx.shadowBlur=0;
+
+  ctx.strokeStyle=p3?'#ff4444':p2?'#cc22cc':'#666';
+  ctx.shadowColor=ctx.strokeStyle; ctx.shadowBlur=6; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(x-13,y-4); ctx.quadraticCurveTo(x,y+6+(hardG?rnd(-3,3):0),x+13,y-4); ctx.stroke();
+  ctx.shadowBlur=0;
+
+  const arm=Math.sin(t*0.07)*0.25;
+  ctx.strokeStyle=p3?'#220006':p2?'#170020':'#0d0d0d'; ctx.lineWidth=10;
+  ctx.beginPath(); ctx.moveTo(x-38,y+18); ctx.quadraticCurveTo(x-78,y+43+Math.sin(arm)*8,x-74,y+76); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x+38,y+18); ctx.quadraticCurveTo(x+78,y+43+Math.sin(-arm)*8,x+74,y+76); ctx.stroke();
+
+  if((p2||p3)&&Math.random()<0.38)
+    ptcl(x+rnd(-70,70),y+rnd(-68,68),rnd(-.4,.4),rnd(-1.6,0),p3?'#ff4444':'#ee22ee',ri(18,34),2);
+
+  // glitch scrap particles
+  if(hardG && Math.random()<0.5){
+    for(let i=0;i<3;i++)
+      ptcl(x+rnd(-40,40),y+rnd(-40,20),rnd(-3,3),rnd(-2,1),'#ff6699',10,2);
+  }
+}
+
+function drawHeart(){
+  const h=G.heart;
+  if(h.iframes>0&&Math.floor(h.iframes/5)%2===0)return;
+  const col=h.mode==='blue'?'#3aa8ff':'#ff0000';
+  const hx=h.x, hy=h.y, r=h.r;
+  let sx=1,sy=1;
+  if(h.squashT>0){const p=h.squashT/8; sx=1+0.22*p; sy=1-0.3*p;}
+  const low = h.hp < h.maxHp*0.3;
+  const pulse = low ? 1+0.07*Math.sin(G.frame*0.35) : 1;
+  ctx.save();
+  ctx.translate(hx,hy); ctx.scale(sx*pulse,sy*pulse); ctx.translate(-hx,-hy);
+  ctx.fillStyle=col; ctx.shadowColor=col; ctx.shadowBlur=low?18:14;
+  ctx.beginPath();
+  ctx.moveTo(hx,hy+r);
+  ctx.bezierCurveTo(hx-r*.5,hy+r*.6,  hx-r,hy+r*.2,  hx-r,hy-r*.2);
+  ctx.bezierCurveTo(hx-r,hy-r*.72,    hx-r*.5,hy-r,  hx,hy-r*.5);
+  ctx.bezierCurveTo(hx+r*.5,hy-r,     hx+r,hy-r*.72, hx+r,hy-r*.2);
+  ctx.bezierCurveTo(hx+r,hy+r*.2,     hx+r*.5,hy+r*.6,hx,hy+r);
+  ctx.fill();
+  ctx.strokeStyle=low?'#ffaaaa':'rgba(255,255,255,0.3)';
+  ctx.lineWidth=1.5; ctx.stroke();
+  ctx.shadowBlur=0;
+  ctx.restore();
+}
+
+function drawBullets(){
+  for(const b of G.bullets){
+    ctx.save(); ctx.translate(b.x,b.y);
+    if(b.type==='orb'){
+      // colored orbs get white rim for readability under glitch
+      if(b.rule){
+        ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(0,0,b.r+1.5,0,Math.PI*2); ctx.fill();
+      }
+      ctx.fillStyle=b.col; ctx.shadowColor=b.col; ctx.shadowBlur=8;
+      ctx.beginPath(); ctx.arc(0,0,b.r,0,Math.PI*2); ctx.fill(); ctx.shadowBlur=0;
+    }else if(b.type==='boneH'){drawBone(b.r*2, b.rule?10:8, b.col, !!b.rule);}
+    else{ctx.rotate(Math.PI/2);drawBone(b.r*2, b.rule?10:8, b.col, !!b.rule);}
+    ctx.restore();
+  }
+}
+function drawBone(len,thick,col,outline=false){
+  const h=len/2,t=thick/2,R=5;
+  if(outline){
+    // high-contrast rim so blue/orange stay readable with scanlines
+    ctx.fillStyle='#fff';
+    ctx.fillRect(-h+6,-t-1,len-12,thick+2);
+    [[-h+5,-t],[-h+5,t],[h-5,-t],[h-5,t]].forEach(([ex,ey])=>{
+      ctx.beginPath(); ctx.arc(ex,ey,R+1.5,0,Math.PI*2); ctx.fill();
+    });
+  }
+  ctx.fillStyle=col;
+  ctx.fillRect(-h+7,-t+1,len-14,thick-2);
+  [[-h+5,-t+1],[-h+5,t-1],[h-5,-t+1],[h-5,t-1]].forEach(([ex,ey])=>{
+    ctx.beginPath(); ctx.arc(ex,ey,R,0,Math.PI*2); ctx.fill();
+  });
+}
+function drawBlasters(){
+  for(const bl of G.blasters){
+    ctx.save(); ctx.translate(bl.x,bl.y);
+    if(bl.state==='charge'){
+      const p=bl.t/bl.chargeT;
+      const ang=bl.sweepFrom!=null?lerp(bl.sweepFrom,bl.angle,p):bl.angle;
+      ctx.rotate(ang);
+      ctx.globalAlpha=0.25+p*0.5;
+      ctx.strokeStyle=bl.col; ctx.lineWidth=2; ctx.setLineDash([6,6]);
+      ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(bl.len,0); ctx.stroke();
+      ctx.setLineDash([]); ctx.globalAlpha=1;
+      ctx.fillStyle=bl.col; ctx.shadowColor=bl.col; ctx.shadowBlur=10+p*14;
+      ctx.beginPath(); ctx.arc(0,0,8+p*6,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='#000';
+      ctx.beginPath(); ctx.arc(-3,-2,1.6,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(3,-2,1.6,0,Math.PI*2); ctx.fill();
+      ctx.shadowBlur=0;
+    }else if(bl.state==='fire'){
+      // Fire: start wide (impact), hold, then taper + fade out
+      const fade=bl.t/bl.fireT;
+      let thickMul=1, alpha=1;
+      if(fade<0.12) thickMul=1.45-fade*2;
+      else if(fade>0.65){
+        const k=(fade-0.65)/0.35;
+        thickMul=1-k*0.55;
+        alpha=1-k*0.85;
+      }
+      const th=bl.thick*thickMul;
+      ctx.rotate(bl.angle);
+      ctx.globalAlpha=alpha;
+      ctx.fillStyle=bl.col; ctx.shadowColor=bl.col; ctx.shadowBlur=16+thickMul*6;
+      ctx.fillRect(0,-th/2,bl.len,th);
+      ctx.globalAlpha=alpha*0.55; ctx.fillStyle='#fff';
+      ctx.fillRect(0,-th/4,bl.len,th/2);
+      ctx.globalAlpha=alpha; ctx.shadowBlur=0;
+      ctx.fillStyle=bl.col;
+      ctx.beginPath(); ctx.arc(0,0,10+thickMul*2,0,Math.PI*2); ctx.fill();
+      ctx.globalAlpha=1;
+    }else{
+      // Linger heat trail — translucent orange/red residual zone
+      const lt=bl.lingerT||18;
+      const fade=1-bl.t/lt;
+      const th=bl.thick*0.55;
+      ctx.rotate(bl.angle);
+      ctx.globalAlpha=0.18+fade*0.28;
+      ctx.fillStyle='#ff6622';
+      ctx.fillRect(0,-th/2,bl.len,th);
+      ctx.globalAlpha=0.1+fade*0.15;
+      ctx.fillStyle='#ffaa66';
+      ctx.fillRect(0,-th/4,bl.len,th/2);
+      ctx.globalAlpha=1;
+    }
+    ctx.restore();
+  }
+}
+function drawPreviews(){
+  G.previews.forEach(p=>{
+    const a=Math.max(0,p.life/p.ml);
+    if(p.type==='vBeam'){
+      ctx.globalAlpha=a*0.62*(0.65+0.35*Math.sin(G.frame*0.45));
+      ctx.fillStyle='#ffffff'; ctx.fillRect(p.x,G.box.y,p.w,G.box.h);
+      // edge highlight
+      ctx.globalAlpha=a*0.9;
+      ctx.fillStyle='#ffeeaa'; ctx.fillRect(p.x,G.box.y,2,G.box.h); ctx.fillRect(p.x+p.w-2,G.box.y,2,G.box.h);
+    }else if(p.type==='hBeam'){
+      ctx.globalAlpha=p.glow?a*0.22:a*0.62*(0.65+0.35*Math.sin(G.frame*0.45));
+      ctx.fillStyle=p.glow?'#88aaff':'#ffffff';
+      ctx.fillRect(G.box.x,p.y,G.box.w,p.h);
+      if(!p.glow){
+        ctx.globalAlpha=a*0.9;
+        ctx.fillStyle='#ffeeaa'; ctx.fillRect(G.box.x,p.y,G.box.w,2); ctx.fillRect(G.box.x,p.y+p.h-2,G.box.w,2);
+      }
+    }else if(p.type==='eye'){
+      ctx.globalAlpha=a*0.5; ctx.strokeStyle='#fff'; ctx.lineWidth=2.5;
+      ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.stroke();
+      ctx.globalAlpha=a*0.3; ctx.beginPath(); ctx.arc(p.x,p.y,p.r*0.6,0,Math.PI*2); ctx.stroke();
+    }else if(p.type==='aimLine'){
+      ctx.globalAlpha=a*0.9; ctx.strokeStyle=p.col; ctx.lineWidth=2.5; ctx.setLineDash([6,4]);
+      ctx.beginPath(); ctx.moveTo(p.x1,p.y1); ctx.lineTo(p.x2,p.y2); ctx.stroke();
+      ctx.setLineDash([]);
+      // target circle
+      ctx.globalAlpha=a*0.7; ctx.beginPath(); ctx.arc(p.x2,p.y2,8,0,Math.PI*2); ctx.stroke();
+    }else if(p.type==='shock'){
+      const t=1-a;
+      ctx.globalAlpha=(1-t)*0.7; ctx.strokeStyle=p.col; ctx.lineWidth=3.5;
+      ctx.beginPath(); ctx.arc(p.x,p.y,4+t*38,0,Math.PI*2); ctx.stroke();
+    }
+  });
+  ctx.globalAlpha=1;
+}
+function drawMobileHUD(){
+  if(!useMobileUI()) {
+    // desktop: only show ephemeral stick if somehow active
+    if(touchJoy){
+      const a=clientToCanvas(touchJoy.ax,touchJoy.ay), c=clientToCanvas(touchJoy.cx,touchJoy.cy);
+      ctx.globalAlpha=0.3; ctx.strokeStyle='#fff'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.arc(a.x,a.y,30,0,Math.PI*2); ctx.stroke();
+      ctx.globalAlpha=0.55; ctx.fillStyle='#fff';
+      const dx=c.x-a.x, dy=c.y-a.y, d=Math.hypot(dx,dy), cl=Math.min(d,30);
+      const tx=d>0?a.x+dx/d*cl:a.x, ty=d>0?a.y+dy/d*cl:a.y;
+      ctx.beginPath(); ctx.arc(tx,ty,14,0,Math.PI*2); ctx.fill();
+      ctx.globalAlpha=1;
+    }
+    return;
+  }
+  ctx.save();
+  // —— Left stick base ——
+  const jx=MOB.joyX, jy=MOB.joyY, jr=MOB.joyR;
+  ctx.globalAlpha=0.22;
+  ctx.fillStyle='#ffffff';
+  ctx.beginPath(); ctx.arc(jx,jy,jr,0,Math.PI*2); ctx.fill();
+  ctx.globalAlpha=0.45;
+  ctx.strokeStyle='#ffffff'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.arc(jx,jy,jr,0,Math.PI*2); ctx.stroke();
+  // knob
+  let kx=jx, ky=jy;
+  if(touchJoy){
+    const r=cv.getBoundingClientRect();
+    const scale=W/Math.max(1,r.width);
+    let dx=(touchJoy.cx-touchJoy.ax)*scale, dy=(touchJoy.cy-touchJoy.ay)*scale;
+    const d=Math.hypot(dx,dy);
+    if(d>jr){ dx=dx/d*jr; dy=dy/d*jr; }
+    kx=jx+dx; ky=jy+dy;
+  }
+  ctx.globalAlpha=touchJoy?0.7:0.35;
+  ctx.fillStyle='#ffffff';
+  ctx.beginPath(); ctx.arc(kx,ky,22,0,Math.PI*2); ctx.fill();
+  ctx.globalAlpha=0.5;
+  ctx.font='11px "Courier New"'; ctx.textAlign='center'; ctx.fillStyle='#ccc';
+  ctx.fillText('MOVE', jx, jy+jr+14);
+
+  // —— A button (confirm / jump) ——
+  const ax=MOB.aX, ay=MOB.aY, ar=MOB.aR;
+  ctx.globalAlpha=touchBtnA?0.55:0.28;
+  ctx.fillStyle=touchBtnA?'#ffe066':'#ffffff';
+  ctx.beginPath(); ctx.arc(ax,ay,ar,0,Math.PI*2); ctx.fill();
+  ctx.globalAlpha=0.75;
+  ctx.strokeStyle=touchBtnA?'#ffe066':'#fff'; ctx.lineWidth=2.5;
+  ctx.beginPath(); ctx.arc(ax,ay,ar,0,Math.PI*2); ctx.stroke();
+  ctx.fillStyle=touchBtnA?'#221100':'#fff';
+  ctx.font='bold 18px "Courier New"'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('A', ax, ay-1);
+  ctx.textBaseline='alphabetic';
+  ctx.font='10px "Courier New"'; ctx.fillStyle='#ddd';
+  const aLabel = (G.state==='bossAttack'||G.state==='practiceRun') && G.heart&&G.heart.mode==='blue' ? 'JUMP' : 'OK';
+  ctx.fillText(aLabel, ax, ay+ar+12);
+
+  // —— B button (back) ——
+  const bx=MOB.bX, by=MOB.bY, br=MOB.bR;
+  ctx.globalAlpha=touchBtnB?0.5:0.25;
+  ctx.fillStyle=touchBtnB?'#ff8888':'#ffffff';
+  ctx.beginPath(); ctx.arc(bx,by,br,0,Math.PI*2); ctx.fill();
+  ctx.globalAlpha=0.7;
+  ctx.strokeStyle=touchBtnB?'#ff8888':'#fff'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.arc(bx,by,br,0,Math.PI*2); ctx.stroke();
+  ctx.fillStyle='#fff';
+  ctx.font='bold 15px "Courier New"'; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('B', bx, by-1);
+  ctx.textBaseline='alphabetic';
+  ctx.font='10px "Courier New"'; ctx.fillStyle='#ddd';
+  ctx.fillText('BACK', bx, by+br+11);
+
+  ctx.globalAlpha=1;
+  ctx.restore();
+}
+function drawTouchJoystick(){ drawMobileHUD(); }
+function drawAtkExtras(){
+  if(G.heart.mode==='blue'){
+    ctx.fillStyle='#3aa8ff'; ctx.font='12px "Courier New"'; ctx.textAlign='center';
+    ctx.globalAlpha=0.75+0.25*Math.sin(G.frame*0.2);
+    ctx.fillText(useMobileUI()?'HOLD A : JUMP':'Z : JUMP',W/2,G.box.y+G.box.h+18);
+    ctx.globalAlpha=1;
+  }
+  if(G.bullets.some(b=>b.rule)){
+    ctx.font='11px "Courier New"'; ctx.textAlign='center';
+    ctx.fillStyle='#3aa8ff'; ctx.fillText('BLUE: stand still',W/2-66,G.box.y+G.box.h+18);
+    ctx.fillStyle='#ff9922'; ctx.fillText('ORANGE: keep moving',W/2+72,G.box.y+G.box.h+18);
+  }
+}
+function drawAtkLabel(){
+  if(!G.atk.label)return;
+  const isCombo=G.atk.isCombo;
+  // Combos keep the act label visible longer; singles fade after intro
+  if(!isCombo){
+    const t=G.atk.timer; if(t>70)return;
+    const a=t<12?t/12:t>55?Math.max(0,(70-t)/15):1;
+    ctx.globalAlpha=a*0.9;
+  }else{
+    ctx.globalAlpha=0.95;
+  }
+  ctx.fillStyle=isCombo?'#ff66aa':'#ffcc00';
+  ctx.font=isCombo?'bold 14px "Courier New"':'15px "Courier New"';
+  ctx.textAlign='center';
+  ctx.fillText(G.atk.label,W/2,G.box.y-14);
+  if(G.ai.adapt&&G.ai.adapt.flash>0){
+    ctx.font='12px "Courier New"';
+    ctx.fillStyle='#ffcc66';
+    ctx.fillText('✦ ADAPTATION ✦',W/2,G.box.y-28);
+  }else if(isCombo && G.atk.lastCombo){
+    ctx.font='11px "Courier New"';
+    ctx.fillStyle='#aa6688';
+    ctx.fillText('ENEMY COMBO',W/2,G.box.y-28);
+  }
+  ctx.globalAlpha=1;
+}
+
+function drawDlgBox(){
+  ctx.fillStyle='#000'; ctx.fillRect(40,406,560,68);
+  ctx.strokeStyle='#fff'; ctx.lineWidth=3; ctx.strokeRect(40,406,560,68);
+}
+function drawDlgText(){
+  const d=G.dlg;
+  const text=(d.lines[d.idx]||'').substring(0,d.ch).split('\n');
+  ctx.fillStyle='#fff'; ctx.font='18px "Courier New"'; ctx.textAlign='left';
+  text.forEach((l,i)=>ctx.fillText(l,58,428+i*22));
+  if(d.done&&Math.floor(G.frame/18)%2===0){
+    ctx.fillStyle='#fff'; ctx.font='12px "Courier New"'; ctx.textAlign='right';
+    ctx.fillText('▼',592,468);
+  }
+}
+
+
+function drawBoxRotHint(){
+  if(!G.boxRot) return;
+  ctx.save();
+  ctx.globalAlpha=0.55;
+  ctx.fillStyle='#cc88ff';
+  ctx.font='13px "Courier New"';
+  ctx.textAlign='center';
+  ctx.fillText('CONTROLS ROTATED '+G.boxRot+'°', W/2, G.box.y-10);
+  // corner chevrons to sell the screw
+  ctx.strokeStyle='#aa66ff';
+  ctx.lineWidth=2;
+  const b=G.box;
+  ctx.strokeRect(b.x-6,b.y-6,b.w+12,b.h+12);
+  ctx.globalAlpha=1;
+  ctx.restore();
+}
+
+function drawMenu(){
+  const m=G.menu;
+  if(m.sub==='main'){
+    ctx.font='20px "Courier New"'; ctx.textAlign='center';
+    const labels=['FIGHT','ACT','ITEM','MERCY'];
+    const glitchChars='█▓▒░╬╩╦╠╣╔╗╚╝║═@#%*X/?';
+    labels.forEach((o,i)=>{
+      const baseX=40+i*140+70;
+      const mercyReady=i===3&&G.boss.hp<=0;
+      const pulse=mercyReady&&Math.floor(G.frame/16)%2===0;
+      const corrupted=(G.menuCorrupt&&G.menuCorrupt.idx===i) || (G.uiBroken && i!==0);
+      const selected=i===m.sel;
+      // ambient phase glitch intensity
+      const phaseG=G.boss.phase>=3?0.22:G.boss.phase===2?0.08:0;
+      const hardG=corrupted||G.uiBroken||(phaseG>0&&Math.random()<phaseG);
+      // Fully broken UI: shatter every button (FIGHT flickers as the only path)
+      if(G.uiBroken){
+        const t=G.frame;
+        let txt = i===0 ? (Math.floor(t/5)%3===0?'* FIGHT':'* ████') : '████';
+        if(i!==0 && Math.random()<0.2) txt=o.split('').map(()=>glitchChars[ri(0,glitchChars.length-1)]).join('');
+        ctx.globalAlpha=0.35;
+        ctx.fillStyle='#ff0048'; ctx.fillText(txt, baseX-3, 446);
+        ctx.fillStyle='#00e8ff'; ctx.fillText(txt, baseX+3, 446);
+        ctx.globalAlpha=1;
+        ctx.fillStyle=i===0&&selected?'#ff66cc':'#662244';
+        ctx.fillText(txt, baseX, 446);
+        if(i!==0){
+          ctx.globalAlpha=0.45+0.3*Math.abs(Math.sin(t*0.2+i));
+          ctx.fillStyle='#8800aa';
+          ctx.fillRect(baseX-38, 428, 76, 22);
+          ctx.globalAlpha=1;
+        }
+        return;
+      }
+      // horizontal tear / RGB offset
+      const gx=hardG?(Math.random()-.5)*(corrupted?10:5):0;
+      const gy=hardG&&Math.random()<0.4?(Math.random()-.5)*3:0;
+      const x=baseX+gx, y=446+gy;
+
+      if(corrupted){
+        // full corruption animation
+        const t=G.frame;
+        // chromatic ghosts
+        ctx.globalAlpha=0.35;
+        ctx.fillStyle='#ff0048';
+        ctx.fillText(selected?'* ████':'████', x-3, y);
+        ctx.fillStyle='#00e8ff';
+        ctx.fillText(selected?'* ████':'████', x+3, y);
+        ctx.globalAlpha=1;
+        // flicker between blocks and scrambled original
+        let txt;
+        if(Math.floor(t/4)%5===0){
+          txt=o.split('').map(c=>glitchChars[ri(0,glitchChars.length-1)]).join('');
+          if(selected) txt='* '+txt;
+        }else if(Math.floor(t/3)%3===0){
+          txt=selected?'* ████':'████';
+        }else{
+          txt=selected?'* '+o:o;
+        }
+        ctx.fillStyle=selected?'#ff66cc':'#aa4488';
+        ctx.fillText(txt, x, y);
+        // censor bar pulse
+        ctx.globalAlpha=0.4+0.35*Math.abs(Math.sin(t*0.25+i));
+        ctx.fillStyle='#cc00ff';
+        ctx.fillRect(baseX-38+gx*0.5, 428+gy, 76, 22);
+        // scan slices
+        ctx.globalAlpha=0.5;
+        ctx.fillStyle='#fff';
+        for(let s=0;s<3;s++){
+          if(Math.random()>0.5) continue;
+          ctx.fillRect(baseX-40+ri(0,50), 430+ri(0,18), ri(4,20), 2);
+        }
+        ctx.globalAlpha=1;
+        // spark particles occasionally
+        if(Math.random()<0.08) ptcl(baseX+rnd(-30,30), 438+rnd(-6,6), rnd(-1,1), rnd(-1.5,0.5), '#ff66cc', 12, 2);
+      }else if(hardG){
+        // mild ambient glitch on normal buttons (phase 2/3)
+        const scramble=Math.random()<0.35;
+        let txt=selected?'* '+o:o;
+        if(scramble){
+          txt=txt.split('').map((c,ci)=>ci>0&&Math.random()<0.4?glitchChars[ri(0,glitchChars.length-1)]:c).join('');
+        }
+        ctx.globalAlpha=0.3;
+        ctx.fillStyle='#ff2266'; ctx.fillText(txt, x-2, y);
+        ctx.fillStyle='#22eeff'; ctx.fillText(txt, x+2, y);
+        ctx.globalAlpha=1;
+        ctx.fillStyle=selected?'#ffff00':mercyReady?(pulse?'#00ff88':'#00bb66'):'#fff';
+        ctx.fillText(selected?'* '+o:o, x, y);
+      }else{
+        ctx.fillStyle=selected?'#ffff00':mercyReady?(pulse?'#00ff88':'#00bb66'):'#fff';
+        ctx.fillText(selected?'* '+o:o, baseX, 446);
+      }
+    });
+    if(G.menuBone.active){
+      const x=40+G.menuBone.idx*140+70;
+      const p=G.menuBone.timer/G.menuBone.life, rise=Math.min(1,p*3);
+      ctx.save(); ctx.translate(x,462-rise*22);
+      ctx.globalAlpha=0.5+0.5*Math.sin(G.frame*0.3);
+      ctx.rotate(Math.PI/2); drawBone(20,7,'#ffaa00');
+      ctx.restore(); ctx.globalAlpha=1;
+    }
+    ctx.font='13px "Courier New"'; ctx.textAlign='center';
+    if(G.uiBroken){
+      const tip=Math.floor(G.frame/5)%2===0
+        ? '* [UI DESTROYED — only FIGHT remains]'
+        : '* [TH3 V01D TOOK TH3 M3NU]';
+      ctx.fillStyle='#cc66ff'; ctx.fillText(tip,W/2+(Math.random()-.5)*6,468);
+    }else if(G.menuCorrupt&&G.menuCorrupt.idx>=0&&G.menuCorrupt.idx===m.sel){
+      const tip=Math.floor(G.frame/6)%2===0
+        ? '* [CORRUPTED — selecting may hurt]'
+        : '* [C0RRUP73D — s3l3ct1ng m4y h#rt]';
+      ctx.fillStyle='#cc66ff'; ctx.fillText(tip,W/2+(Math.random()-.5)*4,468);
+    }else if(G.menuBone.active){
+      ctx.fillStyle='#ffaa00'; ctx.fillText('* something pokes through the menu...',W/2,468);
+    }else if(m.sel===2){
+      ctx.fillStyle='#777'; ctx.fillText('Items remaining: '+G.items,W/2,468);
+    }else if(G.boss.hp<=0){
+      ctx.fillStyle='#00ff88'; ctx.fillText('* The entity can be spared — select MERCY!',W/2,468);
+    }else{
+      const tips=useMobileUI()?['A: confirm  B: back','Stick: move','Items heal HP','Spare at 0 HP']:['Press Z or tap','Use WASD or arrows','Items heal HP','Spare at 0 HP'];
+      ctx.fillStyle='#333'; ctx.fillText(tips[m.sel]||'',W/2,468);
+    }
+  }else{
+    ctx.font='18px "Courier New"'; ctx.textAlign='left';
+    ['CHECK','PLEAD','STARE'].forEach((a,i)=>{
+      const g=G.boss.phase>=3&&Math.random()<0.12;
+      const xOff=g?(Math.random()-.5)*4:0;
+      ctx.fillStyle=i===m.aSel?'#ffff00':'#fff';
+      if(g){
+        ctx.globalAlpha=0.3; ctx.fillStyle='#ff2266';
+        ctx.fillText(i===m.aSel?'* '+a:a,(i===m.aSel?56:76)+xOff-2,425+i*22);
+        ctx.fillStyle='#22eeff';
+        ctx.fillText(i===m.aSel?'* '+a:a,(i===m.aSel?56:76)+xOff+2,425+i*22);
+        ctx.globalAlpha=1; ctx.fillStyle=i===m.aSel?'#ffff00':'#fff';
+      }
+      ctx.fillText(i===m.aSel?'* '+a:a,(i===m.aSel?56:76)+xOff,425+i*22);
+    });
+    ctx.fillStyle='#444'; ctx.font='13px "Courier New"'; ctx.textAlign='right';
+    ctx.fillText('[X to go back]',592,468);
+  }
+}
+
+function drawMeter(){
+  ctx.fillStyle='#fff'; ctx.font='16px "Courier New"'; ctx.textAlign='center';
+  ctx.fillText('* Press Z to attack!',W/2,424);
+  const mx=220,my=436,mw=200,mh=22;
+  ctx.fillStyle='#222'; ctx.fillRect(mx,my,mw,mh);
+  ctx.fillStyle='#999900'; ctx.fillRect(mx,my,mw*0.10,mh);         ctx.fillRect(mx+mw*0.90,my,mw*0.10,mh);
+  ctx.fillStyle='#777';    ctx.fillRect(mx+mw*0.10,my,mw*0.18,mh); ctx.fillRect(mx+mw*0.72,my,mw*0.18,mh);
+  ctx.fillStyle='#444';    ctx.fillRect(mx+mw*0.28,my,mw*0.17,mh); ctx.fillRect(mx+mw*0.55,my,mw*0.17,mh);
+  ctx.strokeStyle='#fff'; ctx.lineWidth=1; ctx.strokeRect(mx,my,mw,mh);
+  ctx.fillStyle='#ff8800'; ctx.fillRect(mx+G.meter.x-3,my-4,6,mh+8);
+  ctx.fillStyle='#aaa'; ctx.font='11px "Courier New"';
+  ctx.fillText('GREAT  GOOD  OK  GOOD  GREAT',W/2,468);
+}
+
+function drawGameOver(){
+  ctx.fillStyle='rgba(0,0,0,0.82)'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#ff2222'; ctx.font='bold 52px "Courier New"'; ctx.textAlign='center';
+  ctx.fillText('GAME OVER',W/2,160);
+  ctx.fillStyle='#888'; ctx.font='16px "Courier New"';
+  ctx.fillText('HP: '+Math.max(0,G.heart.hp)+' / '+G.heart.maxHp+'   Phase: '+G.boss.phase,W/2,205);
+  const tips=[
+    'Blue = stand still | Orange = keep moving',
+    'Plead 2x for longer telegraphs',
+    'Stare 2x for extra items',
+    'Watch the telegraphs — move after the line',
+    'In phase 4, only FIGHT remains'
+  ];
+  ctx.fillStyle='#666'; ctx.font='13px "Courier New"';
+  ctx.fillText(tips[Math.floor(G.frame/90)%tips.length],W/2,240);
+  if(G.frame>70&&Math.floor(G.frame/26)%2===0){
+    ctx.fillStyle='#ffff00'; ctx.font='20px "Courier New"';
+    ctx.fillText('[ Press Z to try again ]',W/2,310);
+  }
+}
+function drawWin(){
+  ctx.fillStyle='#000'; ctx.fillRect(0,0,W,H);
+  const fade=Math.min(1,G.frame/100);
+  ctx.globalAlpha=fade;
+  ctx.shadowColor='#fff'; ctx.shadowBlur=24;
+  ctx.fillStyle='#fff'; ctx.font='bold 60px "Courier New"'; ctx.textAlign='center';
+  ctx.fillText('YOU WIN',W/2,172); ctx.shadowBlur=0;
+  if(G.frame>120){ctx.fillStyle='#aaa';ctx.font='18px "Courier New"';ctx.fillText('...',W/2,232);}
+  if(G.frame>210){ctx.fillStyle='#555';ctx.font='16px "Courier New"';ctx.fillText('thanks for playing.',W/2,282);}
+  ctx.globalAlpha=1;
+}
+
+function drawParticles(){
+  G.particles.forEach(p=>{
+    ctx.globalAlpha=Math.max(0,p.life/p.ml);
+    ctx.fillStyle=p.col;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill();
+  });
+  ctx.globalAlpha=1;
+}
+function drawNums(){
+  G.nums.forEach(n=>{
+    ctx.globalAlpha=Math.max(0,n.life/70);
+    ctx.fillStyle=n.col; ctx.font='bold 18px "Courier New"'; ctx.textAlign='center';
+    ctx.fillText(n.txt,n.x,n.y);
+  });
+  ctx.globalAlpha=1;
+}
+
+let prevWin=false;
+function audioStateHooks(){
+  if(G.state==='win'&&!prevWin)AUD.beep(660,0.5,'triangle',0.2,880);
+  prevWin=G.state==='win';
+}
+
+/* Fixed timestep @ 60 UPS — same speed on 60Hz, 120Hz, 144Hz monitors
+   (fixes "slower in VS Code / Live Server" vs other environments) */
+const FIXED_DT = 1000/60; // ms per logic tick
+let _lastTs = 0;
+let _acc = 0;
+(function loop(ts){
+  if(!_lastTs) _lastTs = ts;
+  // clamp huge gaps (tab switch, lag spike) so we don't spiral
+  let frameDt = Math.min(100, ts - _lastTs);
+  _lastTs = ts;
+  _acc += frameDt;
+
+  // run 0..N logic steps at fixed 60Hz
+  let steps = 0;
+  while(_acc >= FIXED_DT && steps < 5){
+    if(G.freeze>0){
+      G.freeze--;
+    }else{
+      update();
+      audioStateHooks();
+    }
+    _acc -= FIXED_DT;
+    steps++;
+  }
+  // if frozen mid-frame without update, still paint
+  draw();
+  requestAnimationFrame(loop);
+})(performance.now());
+</script>
+</body>
+</html>

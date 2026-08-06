@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<title>LAST STAND</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none;font-family:monospace}
+body{display:flex;flex-direction:column;justify-content:center;align-items:center;height:100dvh;height:100vh;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#wrap{position:relative;display:flex;align-items:center;justify-content:center;max-width:100%;max-height:100%}
+canvas{display:block;image-rendering:pixelated;image-rendering:crisp-edges;max-width:100%;max-height:100%;touch-action:none;background:#000}
+#hint{color:#444;font-size:11px;margin-top:4px;text-align:center;max-width:96vw;line-height:1.35;padding:0 8px}
+@media (pointer:coarse),(max-width:900px){#hint{font-size:10px;color:#555}#hint .desk{display:none}}
+@media (pointer:fine) and (min-width:901px){#hint .mob{display:none}}
+#rotate{display:none;position:fixed;inset:0;background:#000;color:#fff;z-index:99;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;font-size:16px;line-height:1.5}
+#rotate b{color:#ffcc66;font-size:22px;display:block;margin-bottom:12px}
+@media (pointer:coarse) and (orientation:portrait) and (max-width:500px){#rotate{display:flex}}
+body.mode-mobile #hint{display:none}
+body.mode-mobile #wrap{margin:0}
+body.mode-pc #rotate{display:none !important}
+</style>
+</head>
+<body>
+<div id="rotate"><b>↻ ROTATE DEVICE</b>LAST STAND plays best in landscape.<br>Turn your phone sideways.</div>
+<div id="wrap"><canvas id="c" width="640" height="480"></canvas></div>
+<div id="hint">
+  <span class="desk">Arrows/WASD: move · Z/Enter/Space: confirm / jump · X: back · C: practice (title)</span>
+  <span class="mob">LEFT stick: move · A: confirm / jump · B: back · hold A in blue mode to jump</span>
+  <br>Blue: stay still · Orange: keep moving · Karma drains over time
+</div>
+<script src="game.js"></script>
+</body>
+</html>
